@@ -9,12 +9,12 @@
 Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking and reporting are always manual.
 
 <p align="center">
-  <a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.0.0/QuietInbox-Demo.mp4"><img src="docs/quiet-inbox-demo.jpg" width="900" alt="Quiet Inbox for Windows with the chat review window open. Download the 21-second demo."></a>
+  <a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.1.0/QuietInbox-Demo.mp4"><img src="docs/quiet-inbox-demo.jpg" width="900" alt="Quiet Inbox for Windows with the chat review window open. Download the 25-second demo."></a>
   <br>
-  <strong><a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.0.0/QuietInbox-Demo.mp4">Download the 21-second demo (MP4)</a></strong> &nbsp; · &nbsp; <a href="#what-the-review-screen-shows">View the screenshot</a>
+  <strong><a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.1.0/QuietInbox-Demo.mp4">Download the 25-second demo (MP4)</a></strong> &nbsp; · &nbsp; <a href="#what-the-review-screen-shows">View the screenshot</a>
 </p>
 
-The demo uses fictional messages to show how to review a sender and confirm a block and spam report. [Video credits](https://github.com/bichuga/quiet-inbox/releases/tag/v1.0.0)
+The demo uses fictional messages to show how to review a sender and confirm a block and spam report. [Video credits](https://github.com/bichuga/quiet-inbox/releases/tag/v1.1.0)
 
 ## Get started
 
@@ -27,10 +27,16 @@ You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram a
 
 The installer and portable app are unsigned. Windows may display an unknown-publisher warning. Download only from this repository and check the [release checksums](https://github.com/bichuga/quiet-inbox/releases/latest/download/SHA256SUMS.txt) before running. If you do not trust the file, stop.
 
+## Updates
+
+Quiet Inbox checks this repository's latest stable release after startup and once a day while open. Choose **Check for updates** in the footer to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens on the Telegram sign-in screen. The portable app opens the release page so you can download the new EXE.
+
+If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app updates.
+
 ## What the review screen shows
 
 <p align="center">
-  <a href="docs/chat-review.jpg"><img src="docs/chat-review.jpg" width="800" alt="Quiet Inbox showing six fictional senders, local times, Preview, Archived and Blocked statuses, and a selected conversation with the Block &amp; Report button."></a>
+  <a href="docs/chat-review.jpg"><img src="docs/chat-review.jpg" width="800" alt="Quiet Inbox showing nine fictional senders with profile thumbnails, local times, Preview, Archived and Blocked statuses, and a selected conversation with the Block &amp; Report button."></a>
   <br>
   <em>Live mode with sample data. Select the screenshot to see it at full size.</em>
 </p>
@@ -41,9 +47,9 @@ The installer and portable app are unsigned. Windows may display an unknown-publ
 | Archived | Private chats with unknown senders in your Telegram archive, including chats you archived yourself | Latest message |
 | Blocked | People on your Telegram block list, including previous blocks | When they were blocked |
 
-Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, newest first. Choose **Older messages** to see earlier ones. Times use your PC's local time zone. Only text, captions and attachment labels are shown. Deleted chat histories cannot be recovered.
+Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, oldest first. Choose **Older messages** to add earlier messages above them. Times use your PC's local time zone. Only text, captions and attachment labels are shown. Deleted chat histories cannot be recovered. Click a sender thumbnail to enlarge the Telegram profile photo in the chat panel. Click the thumbnail or the enlarged photo again to return to the chat. If Telegram has no available photo, the sender list displays initials.
 
-**Block & Report** asks you to confirm the selected person, then requests a spam report and a block. Telegram may review messages. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). If reporting is unavailable, the app still attempts the block. The result shows what Telegram confirmed. For a person already blocked, **Report spam** only attempts a report. Use it only for actual spam. Contacts and protected accounts are excluded from these actions.
+**Block & Report** asks you to confirm the selected person, then requests a spam report and a block. Telegram may review messages. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). If reporting is unavailable, the app still attempts the block. The result shows what Telegram confirmed. For a person already blocked, **Report spam** only attempts a report. Use it only for actual spam. Contacts and protected accounts are excluded from these actions. Choose **Unblock** and confirm to remove a Telegram block. Previous spam reports remain submitted.
 
 ## How filtering works
 
@@ -54,7 +60,7 @@ Choose **Load more** to see additional senders. The message panel shows the late
 
 ## Privacy and removal
 
-Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. It keeps the review list and login session in memory. The app does not save a chat database.
+Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. It keeps the review list and login session in memory. The app keeps profile photos in memory and does not save a chat database. Update checks contact GitHub to read release information.
 
 After successful sign-in, the API ID and hash are saved in Windows Credential Manager for this Windows user on this PC. Other software running as you may be able to access the entry. The app does not save your two-step password. Sign in with a fresh QR code on each launch.
 
@@ -72,6 +78,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe test_filter.py .
 .\.venv\Scripts\python.exe test_vault.py .
 .\.venv\Scripts\python.exe test_review.py
+.\.venv\Scripts\python.exe test_updates.py
 .\.venv\Scripts\python.exe desktop.py --self-test
 .\.venv\Scripts\python.exe build.py
 ~~~

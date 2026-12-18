@@ -8,7 +8,7 @@ run = lambda *cmd: subprocess.run(cmd, check=True)
 run(sys.executable, 'notices.py')
 run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
     '--name', 'QuietInbox', '--icon', 'quiet.ico', '--add-data', 'quiet.ico;.',
-    '--add-data', 'mark.png;.', '--add-data', 'NOTICES.txt;.', '--exclude-module', 'PIL',
+    '--add-data', 'mark.png;.', '--add-data', 'NOTICES.txt;.',
     '--exclude-module', 'numpy', '--exclude-module', 'setuptools',
     '--hidden-import', 'win32timezone', 'desktop.py')
 run('dist/QuietInbox.exe', '--self-test')

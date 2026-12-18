@@ -2,7 +2,9 @@
 import asyncio
 import ctypes
 from pathlib import Path
+import shutil
 import sys
+from threading import Event
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 import webbrowser
@@ -15,6 +17,7 @@ from telethon.sessions import MemorySession
 
 from quiet_inbox import API_TARGET, inspect_chat, remember_api, saved_api, valid_api
 from review import Review, content
+import updates
 
 HERE = Path(__file__).resolve().parent
 INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
@@ -31,10 +34,12 @@ class Window:
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.scale = min(1.8, root.winfo_fpixels('1i') / 96,
                          (root.winfo_screenheight() - 135) / 790,
-                         (root.winfo_screenwidth() - 48) / 908)
+                         (root.winfo_screenwidth() - 48) / 991)
         self.logo = tk.PhotoImage(file=str(HERE / 'mark.png')).subsample(2)
         self.task = None
         self.review = None
+        self.available_update = self.update_task = self.pending_install = None
+        self.update_activity = self.cancel_download = None
         self.closing = self.live = self.stopping = self.finished = False
         self.setup()
 
@@ -61,8 +66,86 @@ class Window:
         self.box.pack(fill='both', expand=True, padx=self.px(26), pady=self.px(21))
         tk.Frame(self.box, width=self.px(438), height=1, bg='white').pack()
         self.label(title, 24, INK, True, 0)
-        tk.Label(self.root, text='Independent Telegram client   /   Windows   /   v1.0.0',
-                 font=self.font(12), fg=MUTED, bg=PAPER).pack(pady=self.px(14))
+        footer = tk.Frame(self.root, bg=PAPER)
+        footer.pack(fill='x', padx=self.px(27), pady=self.px(9))
+        tk.Label(footer, text=f'Independent Telegram client   /   Windows   /   v{updates.VERSION}',
+                 font=self.font(12), fg=MUTED, bg=PAPER).pack(side='left')
+        self.update_button = tk.Button(footer, command=self.update_clicked, font=self.font(12, True),
+                                       fg=ACCENT, bg=PAPER, bd=0, cursor='hand2')
+        self.update_button.pack(side='right')
+        self.update_button_state(self.update_activity)
+
+    def update_button_state(self, busy=None):
+        self.update_activity = busy
+        self.update_button.configure(
+            text=busy or (f'Update available ({self.available_update.tag})' if self.available_update else
+                          'Check for updates'), state='disabled' if busy else 'normal')
+
+    def scheduled_update_check(self):
+        if not self.closing and (self.update_task is None or self.update_task.done()):
+            self.update_task = asyncio.create_task(self.check_update(manual=False))
+        self.root.after(24 * 60 * 60 * 1000, self.scheduled_update_check)
+
+    def update_clicked(self):
+        if self.closing or (self.update_task and not self.update_task.done()):
+            return
+        if self.available_update:
+            self.update_task = asyncio.create_task(self.install_update(self.available_update))
+        else:
+            self.update_task = asyncio.create_task(self.check_update(manual=True))
+
+    async def check_update(self, manual):
+        if manual:
+            self.update_button_state('Checking for updates…')
+        try:
+            self.available_update = await asyncio.to_thread(updates.check_release)
+        except (OSError, ValueError, TypeError, AttributeError):
+            if manual and not self.closing:
+                messagebox.showerror('Quiet Inbox update', 'Could not check GitHub. Try again in a moment.',
+                                     parent=self.root)
+        else:
+            if manual and not self.closing:
+                if self.available_update:
+                    await self.install_update(self.available_update)
+                else:
+                    messagebox.showinfo('Quiet Inbox update', f'Version {updates.VERSION} is up to date.',
+                                        parent=self.root)
+        finally:
+            self.update_button_state()
+
+    async def install_update(self, update):
+        if not updates.is_installed() or not update.digest:
+            if messagebox.askyesno('Quiet Inbox update', f'{update.tag} is available. Open the GitHub release?',
+                                   parent=self.root):
+                webbrowser.open(f'{updates.RELEASES}/tag/{update.tag}')
+            return
+        if not messagebox.askyesno('Update Quiet Inbox?',
+                f'Install {update.tag} and reopen Quiet Inbox? You will need to scan a new Telegram login code.',
+                parent=self.root):
+            return
+        self.update_button_state('Downloading update…')
+        self.cancel_download = Event()
+        package = None
+        try:
+            package = await asyncio.to_thread(updates.download_update, update, self.cancel_download)
+            if self.closing:
+                return
+            if self.review and self.review.action:
+                messagebox.showinfo('Finish current action', 'Wait for Telegram to finish, then try the update again.',
+                                    parent=self.root)
+                return
+            self.pending_install = (package, update)
+            package = None
+            self.close()
+        except (OSError, ValueError):
+            if not self.closing:
+                messagebox.showerror('Quiet Inbox update', 'Could not download and verify the installer. Try again.',
+                                     parent=self.root)
+        finally:
+            self.cancel_download = None
+            if package:
+                shutil.rmtree(package.parent, ignore_errors=True)
+            self.update_button_state()
 
     def label(self, text, size=15, color=MUTED, bold=False, gap=8):
         item = tk.Label(self.box, text=text, font=self.font(size, bold), fg=color,
@@ -279,15 +362,29 @@ async def main():
         assert app.box.winfo_reqwidth() > 0
         app.scan('https://example.org')
         app.review = Review(app, None)
+        from telethon import types
+        app.review.add(types.User(100, first_name='Offline'), None, 'preview', '')
         app.live = True
         app.review.mode_changed()
         root.update_idletasks()
         root.destroy()
         return
     app = Window(root)
+    root.after(2000, app.scheduled_update_check)
     while not app.finished:
         root.update()
         await asyncio.sleep(0.02)
+    if app.cancel_download:
+        root.withdraw()
+        app.cancel_download.set()
+        await app.update_task
+    if app.pending_install:
+        try:
+            updates.launch_install(*app.pending_install)
+        except OSError:
+            shutil.rmtree(app.pending_install[0].parent, ignore_errors=True)
+            messagebox.showerror('Quiet Inbox update', 'Could not start Windows Installer. Open Quiet Inbox to retry.',
+                                 parent=root)
     root.destroy()
 
 
