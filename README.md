@@ -9,10 +9,12 @@
 Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking and reporting are always manual.
 
 <p align="center">
-  <img src="docs/chat-review.jpg" width="820" alt="Quiet Inbox on Windows showing six archived senders, local timestamps, a selected conversation and the Block &amp; Report button.">
+  <a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.0.0/QuietInbox-Demo.mp4"><img src="docs/quiet-inbox-demo.jpg" width="900" alt="Quiet Inbox for Windows with the chat review window open. Download the 21-second demo."></a>
   <br>
-  <em>Chat review in Live mode with fictional senders and messages.</em>
+  <strong><a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.0.0/QuietInbox-Demo.mp4">Download the 21-second demo (MP4)</a></strong> &nbsp; · &nbsp; <a href="#what-the-review-screen-shows">View the screenshot</a>
 </p>
+
+The demo uses fictional messages to show how to review a sender and confirm a block and spam report. [Video credits](https://github.com/bichuga/quiet-inbox/releases/tag/v1.0.0)
 
 ## Get started
 
@@ -26,6 +28,12 @@ You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram a
 The installer and portable app are unsigned. Windows may display an unknown-publisher warning. Download only from this repository and check the [release checksums](https://github.com/bichuga/quiet-inbox/releases/latest/download/SHA256SUMS.txt) before running. If you do not trust the file, stop.
 
 ## What the review screen shows
+
+<p align="center">
+  <a href="docs/chat-review.jpg"><img src="docs/chat-review.jpg" width="800" alt="Quiet Inbox showing six fictional senders, local times, Preview, Archived and Blocked statuses, and a selected conversation with the Block &amp; Report button."></a>
+  <br>
+  <em>Live mode with sample data. Select the screenshot to see it at full size.</em>
+</p>
 
 | View | What's in it | Time shown in the list |
 | --- | --- | --- |
