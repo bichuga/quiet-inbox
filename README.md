@@ -6,7 +6,7 @@
 
 <p align="center"><strong><a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi">Download the Windows installer</a></strong> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox.exe">Portable app</a> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest">Release notes</a></p>
 
-Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking and reporting are always manual.
+Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking, reporting and deleting chats require your confirmation.
 
 <p align="center">
   <a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.1.0/QuietInbox-Demo.mp4"><img src="docs/quiet-inbox-demo.jpg" width="900" alt="Quiet Inbox for Windows with the chat review window open. Download the 25-second demo."></a>
@@ -46,21 +46,24 @@ If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app u
 | New matches | New conversations that matched since you signed in | First message |
 | Archived | Private chats with unknown senders in your Telegram archive, including chats you archived yourself | Latest message |
 | Blocked | People on your Telegram block list, including previous blocks | When they were blocked |
+| Saved chats | Conversation text and available profile photos, including chats marked **Deleted** | When each chat was saved |
 
-Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, oldest first. Choose **Older messages** to add earlier messages above them. Times use your PC's local time zone. Only text, captions and attachment labels are shown. Deleted chat histories cannot be recovered. Click a sender thumbnail to enlarge the Telegram profile photo in the chat panel. Resize or maximize the window to see it larger. Click the thumbnail or the enlarged photo again to return to the chat. If Telegram has no available photo, the sender list displays initials.
+Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, oldest first. Choose **Older messages** to add earlier messages above them. Times use your PC's local time zone. The conversation panel shows text, captions and attachment labels. Click a sender thumbnail to enlarge the Telegram profile photo in the chat panel. Resize or maximize the window to see it larger. Click the thumbnail or the enlarged photo again to return to the chat. If Telegram has no available photo, the sender list displays initials.
 
-**Block & Report** asks you to confirm the selected person, then requests a spam report and a block. Telegram may review messages. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). If reporting is unavailable, the app still attempts the block. The result shows what Telegram confirmed. For a person already blocked, **Report spam** only attempts a report. Use it only for actual spam. Contacts and protected accounts are excluded from these actions. Choose **Unblock** and confirm to remove a Telegram block. Previous spam reports remain submitted.
+**Block & Report** asks you to confirm the selected person, then requests a spam report and a block. If the block succeeds, Quiet Inbox deletes your copy of the chat from Telegram. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). When reporting is unavailable, the block is still attempted. For an already blocked person, **Report spam** only attempts a report. Choose **Unblock** and confirm to remove a block. Previous spam reports remain submitted.
+
+The **Blocked** tab has a **Delete all** button for blocked private chats, including blocked contacts. It asks you to confirm the number of senders and leaves them blocked. **Saved chats** shows conversation text, captions, timestamps and available profile photos. Chat attachments appear as labels. **Deleted** means Quiet Inbox verified the Telegram history was gone. Choose **Remove saved chat** to clear an entry from this view.
 
 ## How filtering works
 
 - Preview shows potential matches. It makes no automatic chat changes. Manual actions in either mode affect the real Telegram account.
 - Live looks for new unread private chats with no visible prior conversation. It skips contacts, bots, verified users, Telegram support, pinned chats, drafts and uncertain cases such as large opening bursts. A legitimate stranger may match. A sender who cleared the history may look new.
-- Filtering runs after delivery. A first alert can still appear. This is a sender filter, not a content classifier. It never auto-reports, deletes, replies or marks messages read.
+- Filtering runs after delivery. A first alert can still appear. This is a sender filter, not a content classifier. Live filtering never automatically reports, deletes, replies or marks messages read.
 - Check Archived Chats regularly. Unarchive **and** unmute a chat in Telegram to restore it. If archiving fails after a mute, the chat can remain muted. Manage blocks in Telegram > Settings > Privacy and Security > Blocked Users. A submitted report cannot be recalled by Quiet Inbox.
 
 ## Privacy and removal
 
-Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. The app keeps the review list and profile photos in memory and does not save a chat database. Update checks contact GitHub to read release information.
+Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. Saved chats remains available after you disconnect or reopen the app. Use **Remove saved chat** to remove a retained conversation and its profile photo. Update checks contact GitHub to read release information.
 
 Windows Credential Manager stores your API ID and hash for your Windows user on this PC. When **Keep me signed in on this PC** is selected, the desktop app also saves the Telegram session key under **Quiet Inbox - Telegram session**. Treat the session key like a password because it can grant access to your Telegram account. Software running as your Windows user may be able to read it. Your two-step password is never saved. [Telethon session documentation](https://docs.telethon.dev/en/stable/concepts/sessions.html#string-sessions)
 

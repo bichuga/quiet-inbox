@@ -4,7 +4,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 prefix = Path(sys.base_prefix)
-texts = ['Quiet Inbox 1.2.0  /  Third-party notices', 'Python', (prefix/'LICENSE.txt').read_text(encoding='utf-8')]
+texts = ['Quiet Inbox 1.3.0  /  Third-party notices', 'Python', (prefix/'LICENSE.txt').read_text(encoding='utf-8')]
 for path in prefix.glob('tcl/*/license.terms'):
     texts.extend([path.parent.name, path.read_text(encoding='utf-8', errors='replace')])
 for name in ('Telethon', 'pywin32', 'Pillow', 'qrcode', 'pyaes', 'pyasn1', 'rsa', 'colorama', 'pyinstaller'):

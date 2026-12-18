@@ -17,6 +17,7 @@ from telethon.sessions import StringSession
 
 from quiet_inbox import API_TARGET, inspect_chat, remember_api, saved_api, valid_api
 from review import Review, content
+from saved_chats import SavedChats
 from session_vault import forget_session, load_session, remember_session
 import updates
 
@@ -41,6 +42,7 @@ class Window:
         self.saved_login = None
         self.signing_out = False
         self.review = None
+        self.saved_chats = SavedChats()
         self.available_update = self.update_task = self.pending_install = None
         self.update_activity = self.cancel_download = None
         self.closing = self.live = self.stopping = self.finished = False
@@ -184,6 +186,8 @@ class Window:
         saved = load_session(aid) if aid else None
         self.saved_login = (aid, ahash, saved) if saved is not None else None
         self.page('01   /   CONNECT', 'Connect your Telegram account')
+        if self.saved_chats.path.is_file():
+            self.button('Saved chats', self.open_saved, False)
         if self.saved_login:
             self.label('Your Telegram sign-in is saved for this Windows user. You’ll reconnect in Preview.')
             self.button('Reconnect to Telegram', self.resume_saved)
@@ -226,6 +230,17 @@ class Window:
             self.root.bind('<Return>', lambda e: submit())
             number.focus_set()
         self.label('This app uses the Telegram API with full account access. Remembered sign-ins stay in Windows Credential Manager.', 13)
+
+    def open_saved(self):
+        self.review = Review(self, None, saved_only=True)
+
+    def close_saved(self):
+        if self.review.action:
+            self.review.note.configure(text='Please wait for the current action to finish.')
+            return
+        self.review.cancel_reads()
+        self.review = None
+        self.setup()
 
     def resume_saved(self):
         if self.saved_login:
@@ -419,6 +434,12 @@ class Window:
             self.task.cancel()
 
     def close(self):
+        if self.review and self.review.saved_only:
+            if self.review.action:
+                self.review.note.configure(text='Please wait for the current action to finish.')
+                return
+            self.review.cancel_reads()
+            self.review = None
         self.closing = True
         if self.task and not self.task.done():
             self.stop()
