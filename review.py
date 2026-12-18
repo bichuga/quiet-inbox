@@ -123,7 +123,7 @@ class Review:
         self.hint = self.label(box, '', 13)
         self.hint.pack(fill='x', pady=(0, p(10)))
         middle = tk.Frame(box, bg='white')
-        middle.pack(fill='x')
+        middle.pack(fill='both', expand=True)
         height = max(p(312), min(p(445), a.root.winfo_screenheight()-p(490)-105))
         left = tk.Frame(middle, bg='white', width=p(437), height=height)
         left.pack(side='left', fill='y')
@@ -156,7 +156,7 @@ class Review:
         self.list.bind('<Return>', lambda e: self.photos.toggle(self.active))
         self.list.bind('<Map>', lambda e: self.photos.schedule())
         right = tk.Frame(middle, bg='white', width=p(414), height=height)
-        right.pack(side='left', padx=(p(18), 0))
+        right.pack(side='left', fill='both', expand=True, padx=(p(18), 0))
         right.pack_propagate(False)
         title = tk.Frame(right, bg='white')
         title.pack(fill='x')
@@ -168,6 +168,7 @@ class Review:
         self.info.pack(fill='x', pady=(0, p(7)))
         panel = self.panel = tk.Frame(right, bg=PAPER)
         panel.pack(fill='both', expand=True)
+        panel.bind('<Configure>', self.photos.resize)
         self.body = tk.Text(panel, wrap='word', font=self.font(15), bg=PAPER, fg=INK,
                             bd=0, padx=p(12), pady=p(10), relief='flat', cursor='arrow')
         sc = ttk.Scrollbar(panel, command=self.body.yview)
@@ -188,6 +189,8 @@ class Review:
         self.note.pack(fill='x', pady=(p(10), 0))
         self.switch(MATCHES)
         a.root.update_idletasks()
+        a.root.minsize(a.root.winfo_reqwidth(), a.root.winfo_reqheight())
+        a.root.resizable(True, True)
         if a.root.winfo_ismapped():
             x = max(0, (a.root.winfo_screenwidth() - a.root.winfo_reqwidth()) // 2)
             y = max(0, (a.root.winfo_screenheight() - a.root.winfo_reqheight() - 72) // 2)
@@ -212,7 +215,7 @@ class Review:
         self.active = None
         self.name.configure(text='Select a sender')
         self.info.configure(text='Times use this PC’s local time zone.')
-        self.write('Choose a name to review messages. Click a profile photo to enlarge it.\n\nMessage attachments stay in Telegram. Deleted chats may have no messages left to show.')
+        self.write('Choose a name to review messages.\n\nMessage attachments stay in Telegram. Deleted chats may have no messages left to show.')
         self.view_photo.configure(state='disabled')
         self.unblock.pack_forget()
         self.act.configure(state='disabled')

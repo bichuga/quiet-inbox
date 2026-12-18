@@ -56,7 +56,7 @@ class Photos:
         self.requested = set()
         self.queue = asyncio.Semaphore(3)
         self.viewer = self.large_task = self.pending = None
-        self.large = None
+        self.original = self.large = self.render_pending = self.render_size = None
 
     def icon(self, row):
         uid = row.user.id
@@ -129,13 +129,27 @@ class Photos:
         if image is None:
             label.configure(text='Photo unavailable. Click to return to chat.')
             return
-        self.root.update_idletasks()
+        self.original = image
+        self.render()
+
+    def resize(self, _event):
+        if self.original is not None and self.render_pending is None:
+            self.render_pending = self.root.after(40, self.render)
+
+    def render(self):
+        self.render_pending = None
         size = (max(1, self.view.panel.winfo_width()), max(1, self.view.panel.winfo_height()))
-        photo = ImageOps.contain(image, size, Image.Resampling.LANCZOS)
+        if size == self.render_size:
+            return
+        photo = ImageOps.contain(self.original, size, Image.Resampling.LANCZOS)
         self.large = ImageTk.PhotoImage(photo, master=self.root)
-        label.configure(image=self.large, text='')
+        self.viewer.configure(image=self.large, text='')
+        self.render_size = size
 
     def close(self):
+        if self.render_pending is not None:
+            self.root.after_cancel(self.render_pending)
+            self.render_pending = None
         if self.large_task:
             self.large_task.cancel()
             self.large_task = None
@@ -146,7 +160,7 @@ class Photos:
             self.view.view_photo.configure(text='View photo')
             if self.view.has_more:
                 self.view.older.configure(state='normal')
-        self.large = None
+        self.original = self.large = self.render_size = None
 
     def clear(self):
         self.close()

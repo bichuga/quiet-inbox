@@ -50,6 +50,12 @@ class Window:
         return ('Segoe UI', -self.px(size), 'bold' if bold else 'normal')
 
     def page(self, step, title):
+        if step != 'REVIEW' and self.root.resizable()[0]:
+            if self.root.state() == 'zoomed':
+                self.root.state('normal')
+            self.root.minsize(1, 1)
+            self.root.geometry('')
+            self.root.resizable(False, False)
         for widget in self.root.winfo_children():
             widget.destroy()
         self.root.unbind('<Return>')

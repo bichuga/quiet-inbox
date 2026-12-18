@@ -155,6 +155,16 @@ async def main():
     await view.photos.large_task
     assert view.photos.large and client.downloads[-1] == (101, True)
     assert view.photos.viewer.master is view.panel
+    downloads = len(client.downloads)
+    with patch.object(view.panel, 'winfo_width', return_value=480), \
+            patch.object(view.panel, 'winfo_height', return_value=360):
+        view.photos.resize(None)
+        render = view.photos.render_pending
+        assert render is not None
+        root.after_cancel(render)
+        view.photos.render()
+    assert max(view.photos.large.width(), view.photos.large.height()) == 360
+    assert len(client.downloads) == downloads
     view.view_photo.invoke()
     assert view.photos.large is None and view.photos.viewer is None
     view.photos.toggle(view.active)
