@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.session*
+*.spec
+*.log
+*.env
+.env*
+.venv/
+build/
+dist/

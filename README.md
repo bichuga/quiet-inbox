@@ -1,0 +1,67 @@
+<p align="center"><img src="mark.png" width="74" alt=""></p>
+
+<h1 align="center">Quiet Inbox</h1>
+
+<p align="center">Review unfamiliar Telegram senders on Windows. Keep your main inbox quiet and decide who to block.</p>
+
+<p align="center"><strong><a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi">Download the Windows installer</a></strong> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox.exe">Portable app</a> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest">Release notes</a></p>
+
+Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking and reporting are always manual.
+
+## Get started
+
+You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram and your own Telegram API details. The download includes Python and all required libraries. No terminal or Premium subscription is needed.
+
+1. **Install.** Download [QuietInbox-Setup.msi](https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi), open it, choose **Install**, then **Finish**. To reopen it, search Start for **Quiet Inbox**. The portable version runs directly from the EXE.
+2. **Connect once.** In Quiet Inbox, choose **Open my.telegram.org**. Sign in there, choose **API development tools** and create an application if prompted. Enter an app title, a unique short name and Desktop as the platform. Copy **App api_id** and **App api_hash** into Quiet Inbox. [Telegram's instructions](https://core.telegram.org/api/obtaining_api_id) explain how to get them.
+3. **Sign in.** Choose **Continue to QR sign-in**. On your phone, open Telegram > Settings > Devices > Link Desktop Device. Scan the code on your own PC, approve the login and enter your two-step password if requested. Never share a login QR code, API hash or password.
+4. **Review.** Select a name to see available messages and local timestamps. Switch between Preview and Live without signing in again. Keep the window open or minimized while you want filtering.
+
+The installer and portable app are unsigned. Windows may display an unknown-publisher warning. Download only from this repository and check the [release checksums](https://github.com/bichuga/quiet-inbox/releases/latest/download/SHA256SUMS.txt) before running. If you do not trust the file, stop.
+
+## What the review screen shows
+
+| View | What's in it | Time shown in the list |
+| --- | --- | --- |
+| New matches | New conversations that matched since you signed in | First message |
+| Archived | Private chats with unknown senders in your Telegram archive, including chats you archived yourself | Latest message |
+| Blocked | People on your Telegram block list, including previous blocks | When they were blocked |
+
+Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, newest first. Choose **Older messages** to see earlier ones. Times use your PC's local time zone. Only text, captions and attachment labels are shown. Deleted chat histories cannot be recovered.
+
+**Block & Report** asks you to confirm the selected person, then requests a spam report and a block. Telegram may review messages. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). If reporting is unavailable, the app still attempts the block. The result shows what Telegram confirmed. For a person already blocked, **Report spam** only attempts a report. Use it only for actual spam. Contacts and protected accounts are excluded from these actions.
+
+## How filtering works
+
+- Preview shows potential matches. It makes no automatic chat changes. Manual actions in either mode affect the real Telegram account.
+- Live looks for new unread private chats with no visible prior conversation. It skips contacts, bots, verified users, Telegram support, pinned chats, drafts and uncertain cases such as large opening bursts. A legitimate stranger may match. A sender who cleared the history may look new.
+- Filtering runs after delivery. A first alert can still appear. This is a sender filter, not a content classifier. It never auto-reports, deletes, replies or marks messages read.
+- Check Archived Chats regularly. Unarchive **and** unmute a chat in Telegram to restore it. If archiving fails after a mute, the chat can remain muted. Manage blocks in Telegram > Settings > Privacy and Security > Blocked Users. A submitted report cannot be recalled by Quiet Inbox.
+
+## Privacy and removal
+
+Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. It keeps the review list and login session in memory. The app does not save a chat database.
+
+After successful sign-in, the API ID and hash are saved in Windows Credential Manager for this Windows user on this PC. Other software running as you may be able to access the entry. The app does not save your two-step password. Sign in with a fresh QR code on each launch.
+
+Close the app or choose **Sign out** to stop. If it closes unexpectedly, open Telegram > Settings > Devices and end the Quiet Inbox session. To clear the API details, choose **Forget saved API details** on the connection screen, or remove **Quiet Inbox - Telegram API** from Windows Credential Manager > Windows Credentials. The portable, desktop and command-line versions share this entry.
+
+Uninstall through Windows Settings > Apps > Installed apps, or delete the portable EXE. Uninstalling leaves the saved API details and changes in Telegram in place.
+
+## For developers
+
+Use 64-bit Python 3.13 on Windows. For MSI builds, put the WiX 4.0.6 CLI on PATH or set WIX_EXE to its path. The build also accepts --portable-only without WiX.
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r build-requirements.txt
+.\.venv\Scripts\python.exe test_filter.py .
+.\.venv\Scripts\python.exe test_vault.py .
+.\.venv\Scripts\python.exe test_review.py
+.\.venv\Scripts\python.exe desktop.py --self-test
+.\.venv\Scripts\python.exe build.py
+~~~
+
+The offline tests use simulated Telegram data. The credential test creates and removes a temporary Windows vault entry with dummy data. Run test_review.py --demo to preview fictional conversations. Run desktop.py to launch from source. The optional quiet_inbox.py command-line client supports --apply. The GUI always starts in Preview.
+
+Build outputs are in dist. The build runs the packaged GUI self-test and bundles [third-party notices](NOTICES.txt). To report a bug, remove private names, message text, login codes and API details from any screenshots or logs before posting.

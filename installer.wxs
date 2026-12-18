@@ -1,0 +1,62 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Quiet Inbox" Manufacturer="bichuga" Version="1.0.0" Language="1033"
+           UpgradeCode="495574B8-6894-45EA-BE65-01B02075445C" Scope="perUser" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Quiet Inbox is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="Quiet.ico" SourceFile="quiet.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Quiet.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bichuga/quiet-inbox" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLDIR" Name="Quiet Inbox Desktop">
+          <Component Id="App" Guid="13DE4D8B-A96A-47C0-B74E-985710D65463">
+            <File Id="QuietInboxExe" Source="dist\QuietInbox.exe" />
+            <File Id="Notices" Source="NOTICES.txt" />
+            <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="Quiet Inbox"
+                      Target="[#QuietInboxExe]" WorkingDirectory="INSTALLDIR" Icon="Quiet.ico"
+                      Description="Preview or filter new private Telegram chats" />
+            <RemoveFolder Id="RemoveApp" Directory="INSTALLDIR" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\QuietInboxDesktop" Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="Quiet Inbox" Level="1">
+      <ComponentRef Id="App" />
+    </Feature>
+    <Property Id="DefaultUIFont" Value="Regular" />
+    <Property Id="STARTAPP" Value="1" />
+    <CustomAction Id="LaunchQuietInbox" FileRef="QuietInboxExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" />
+    <UI>
+      <TextStyle Id="Regular" FaceName="Segoe UI" Size="10" />
+      <TextStyle Id="Heading" FaceName="Segoe UI" Size="16" Bold="yes" Red="75" Green="59" Blue="168" />
+      <Dialog Id="Welcome" Width="345" Height="206" Title="Quiet Inbox Setup">
+        <Control Id="Title" Type="Text" X="20" Y="15" Width="310" Height="32" Text="{\Heading}Install Quiet Inbox" />
+        <Control Id="Intro" Type="Text" X="20" Y="55" Width="305" Height="40" Text="Keep new chats from strangers out of your main Telegram inbox. Try Preview before turning on the filter." />
+        <Control Id="Info" Type="Text" X="20" Y="99" Width="305" Height="55" Text="This installs Quiet Inbox for your Windows account and adds a Start menu shortcut. Have your phone and Telegram API details ready for setup." />
+        <Control Id="Line" Type="Line" X="0" Y="158" Width="345" Height="1" />
+        <Control Id="Install" Type="PushButton" X="153" Y="170" Width="82" Height="23" Default="yes" Text="Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="243" Y="170" Width="82" Height="23" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Done" Width="345" Height="180" Title="Quiet Inbox Setup">
+        <Control Id="Title" Type="Text" X="20" Y="15" Width="310" Height="32" Text="{\Heading}Quiet Inbox is ready" />
+        <Control Id="Info" Type="Text" X="20" Y="55" Width="305" Height="40" Text="Open Quiet Inbox from Start any time. The app begins in Preview and waits for you to enable filtering." />
+        <Control Id="Open" Type="CheckBox" X="20" Y="101" Width="300" Height="20" Property="STARTAPP" CheckBoxValue="1" Text="Launch Quiet Inbox" />
+        <Control Id="Finish" Type="PushButton" X="243" Y="143" Width="82" Height="23" Default="yes" Cancel="yes" Text="Finish">
+          <Publish Event="DoAction" Value="LaunchQuietInbox" Condition="STARTAPP" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="Welcome" Before="ExecuteAction" Condition="NOT Installed AND NOT REMOVE" />
+        <Show Dialog="Done" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>
