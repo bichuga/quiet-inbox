@@ -8,6 +8,12 @@
 
 Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking and reporting are always manual.
 
+<p align="center">
+  <img src="docs/chat-review.jpg" width="820" alt="Quiet Inbox on Windows showing six archived senders, local timestamps, a selected conversation and the Block &amp; Report button.">
+  <br>
+  <em>Chat review in Live mode with fictional senders and messages.</em>
+</p>
+
 ## Get started
 
 You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram and your own Telegram API details. The download includes Python and all required libraries. No terminal or Premium subscription is needed.
