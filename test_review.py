@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import tkinter as tk
 from unittest.mock import patch
 
@@ -81,6 +82,10 @@ class Sample:
                                            [], users)
         if isinstance(req, f.messages.GetPeerSettingsRequest):
             return t.messages.PeerSettings(t.PeerSettings(report_spam=self.eligible), [], [])
+        if isinstance(req, f.users.GetFullUserRequest):
+            uid = req.id.user_id
+            return SimpleNamespace(full_user=SimpleNamespace(id=uid, blocked=uid in self.blocked),
+                                   users=[await self.get_entity(req.id)])
         if isinstance(req, f.messages.DeleteHistoryRequest):
             assert not req.revoke and req.max_id > 0 and req.peer.user_id in self.blocked
             self.pre_delete(req)
@@ -288,6 +293,45 @@ async def main():
     # Version 1.3.0 copies did not explicitly store block state.
     old = app.saved_chats.save(102, names[2], [(9, None, False, 'Previously reviewed')], None)
     app.saved_chats.mark_deleted(old)
+
+    client.calls.clear()
+    client.blocked.add(104)
+    client.block_page_size = 50
+    view.switch(BLOCKED)
+    await view.list_task
+    assert str(view.list['selectmode']) == 'extended' and view.delete_button.winfo_manager() == 'pack'
+    view.list.selection_set('101')
+    view.selected()
+    assert str(view.delete_button['state']) == 'normal'
+    with patch('review.messagebox.askyesno', return_value=False):
+        view.delete_button.invoke()
+        assert view.action is None and client.calls == []
+
+    # Sender 103 has an unavailable photo. Sender 104 is unblocked after the list loads.
+    client.blocked.remove(104)
+    view.list.selection_set('101', '102', '103', '104')
+    view.selected()
+    assert str(view.act['state']) == 'disabled' and not view.unblock.winfo_manager()
+
+    def check_updated_history(req):
+        chat_id = req.peer.user_id
+        key, _, _ = next(item for item in app.saved_chats.list() if item[1]['sender_id'] == chat_id)
+        kept = [message[3] for message in app.saved_chats.messages(key)]
+        assert kept == ([scripts[names[1]][0], 'Later message'] if chat_id == 101
+                        else [scripts[names[2]][0], 'Previously reviewed'])
+
+    client.pre_delete = check_updated_history
+    with (patch('review.messagebox.askyesno', return_value=True), patch('review.messagebox.showinfo') as info,
+          patch.dict(scripts, {names[1]: [*scripts[names[1]], 'Later message']})):
+        view.delete_button.invoke()
+        await view.action
+        assert '2 of 4' in info.call_args.args[1]
+    assert client.calls == ['DeleteHistoryRequest', 'DeleteHistoryRequest']
+    assert client.deleted_through == {101: 2, 102: 1} and client.blocked == {101, 102, 103}
+    assert view.rows[BLOCKED][101].status == BLOCKED and view.rows[BLOCKED][101].history_deleted
+    assert view.rows[BLOCKED][102].status == BLOCKED and view.rows[BLOCKED][102].history_deleted
+    print('OK selected Telegram deletion, cancellation, stale blocks, retained history and no new spam reports')
+
     view.cancel_reads()
     app.open_blocked()
     saved_view = app.review

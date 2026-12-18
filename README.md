@@ -52,6 +52,8 @@ Choose **Load more** to see additional senders. The message panel shows the late
 
 Under **Blocked**, you can see earlier messages, captions, timestamps and available profile photos. Chat attachments appear as labels. Select **Unblock** to remove the Telegram block. Any previous report remains submitted.
 
+To clear an existing blocked chat from Telegram, select it in **Blocked** and choose **Delete from Telegram**. Use **Ctrl-click** to select separate chats or **Shift-click** to select a range. Confirm to remove your Telegram copy while keeping the earlier conversation and available profile photo in Quiet Inbox. Blocks stay in place.
+
 
 ## How filtering works
 
