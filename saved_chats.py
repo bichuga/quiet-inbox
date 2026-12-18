@@ -81,6 +81,26 @@ class SavedChats:
         with self.database(write=True) as db:
             db.execute('UPDATE chats SET deleted=1 WHERE id=?', (key,))
 
-    def remove(self, key):
+    def mark_blocked(self, key):
         with self.database(write=True) as db:
-            db.execute('DELETE FROM chats WHERE id=?', (key,))
+            row = db.execute('SELECT info FROM chats WHERE id=?', (key,)).fetchone()
+            if row:
+                info = json.loads(unprotect(row[0]))
+                info['blocked'] = True
+                db.execute('UPDATE chats SET info=? WHERE id=?',
+                           (protect(json.dumps(info).encode('utf-8')), key))
+
+    def mark_unblocked(self, sender_id):
+        if not self.path.is_file():
+            return
+        entries = [(key, info) for key, info, _ in self.list() if info['sender_id'] == sender_id]
+        with self.database(write=True) as db:
+            for key, info in entries:
+                info['blocked'] = False
+                db.execute('UPDATE chats SET info=? WHERE id=?',
+                           (protect(json.dumps(info).encode('utf-8')), key))
+
+    def remove_sender(self, sender_id):
+        keys = [(key,) for key, info, _ in self.list() if info['sender_id'] == sender_id]
+        with self.database(write=True) as db:
+            db.executemany('DELETE FROM chats WHERE id=?', keys)

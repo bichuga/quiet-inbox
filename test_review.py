@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from telethon import types as t, functions as f
 from desktop import Window
-from review import Review, BLOCKED, ARCHIVE, SAVED, MATCHES, moderate, stamp
+from review import Review, BLOCKED, MATCHES, moderate, stamp
 from saved_chats import SavedChats
 
 now = datetime(2026, 12, 18, 11, 45).astimezone()
@@ -97,12 +97,6 @@ class Sample:
             self.blocked.add(req.id.user_id)
         return True
 
-    async def iter_dialogs(self, folder):
-        from types import SimpleNamespace
-        assert folder == 1
-        yield SimpleNamespace(entity=users[0], date=now)
-
-
 async def main():
     root = tk.Tk()
     demo = '--demo' in sys.argv
@@ -116,6 +110,7 @@ async def main():
     client = Sample()
     app.live = True
     view = app.review = Review(app, client)
+    assert tuple(view.tabs) == (MATCHES, BLOCKED)
     for i in reversed(range(len(users))):
         view.add(users[i], dates[i], 'archived' if i < 7 else 'preview', scripts[names[i]][0])
     view.rows['New matches'][101].status = 'Blocked'
@@ -161,18 +156,19 @@ async def main():
         await view.action
         await view.list_task
         assert client.calls == ['ReportSpamRequest', 'BlockRequest', 'DeleteHistoryRequest']
-        assert view.tab == SAVED and 100 not in view.rows[MATCHES]
-        saved = next(iter(view.rows[SAVED].values()))
-        assert saved.status == 'Deleted'
+        assert view.tab == BLOCKED and 100 not in view.rows[MATCHES]
+        saved = view.rows[BLOCKED][100]
+        assert saved.status == BLOCKED and saved.history_deleted
         view.history(saved)
         await view.history_task
+        assert view.act['text'] == 'Report spam' and str(view.act['state']) == 'disabled'
         assert all(msg in view.body.get('1.0', 'end') for msg in scripts[names[0]])
         view.photos.toggle(saved)
         await view.photos.large_task
         assert view.photos.original is not None
         assert scripts[names[0]][0].encode() not in app.saved_chats.path.read_bytes()
     client.pre_delete = lambda req: None
-    print('OK cancellation, unavailable photo, duplicate click, Block & Report, and preserved chat and photo')
+    print('OK cancellation, unavailable photo, duplicate click, Report spam, and earlier chat and photo')
     view.switch(BLOCKED)
     await view.list_task
     assert view.rows[BLOCKED][101].date == now
@@ -243,10 +239,6 @@ async def main():
         assert [line for line in transcript.splitlines() if line in messages] == messages
         assert not view.has_more
     print('OK chronological history across pages')
-    view.switch(ARCHIVE)
-    await view.list_task
-    assert view.rows[ARCHIVE][100].name == names[0]
-    print('OK blocked and archived lists')
     client.eligible = False
     client.calls.clear()
     assert (await moderate(client, users[1]))[:2] == (True,False)
@@ -261,51 +253,59 @@ async def main():
     assert not client.calls
     print('OK partial failures, ineligible report and contact protection')
     client.refuse = None
-    client.blocked = {101, 102, 103, 104, 105}
+    client.blocked = {101, 102, 103}
     client.block_page_size = 1
     client.unavailable = {103}
     view.switch(BLOCKED)
     await view.list_task
     assert set(view.rows[BLOCKED]) == {101}
+    view.next.invoke()
+    await view.list_task
+    assert set(view.rows[BLOCKED]) == {101, 102}
+    view.history(view.rows[BLOCKED][101])
+    await view.history_task
     with patch('review.messagebox.askyesno', return_value=False), patch('review.messagebox.showinfo'):
-        view.delete_all.invoke()
-        await view.action
+        view.act.invoke()
+        assert view.action is None
     assert client.deleted_through == {}
 
-    def bulk_delete_cases(req):
-        if req.peer.user_id == 104:
-            raise OSError('Simulated Telegram failure')
-        if req.peer.user_id == 105:
-            scripts[names[5]].append('New message after confirmation')
+    def add_late_message(req):
+        if req.peer.user_id == 101:
+            scripts[names[1]].append('New message after confirmation')
 
-    client.pre_delete = bulk_delete_cases
+    client.pre_delete = add_late_message
     with (patch('review.messagebox.askyesno', return_value=True), patch('review.messagebox.showinfo'),
-          patch.dict(scripts, {names[5]: list(scripts[names[5]])})):
-        view.delete_all.invoke()
+          patch.dict(scripts, {names[1]: list(scripts[names[1]])})):
+        view.act.invoke()
         await view.action
         await view.list_task
-        assert [m.message for m in await client.get_messages(users[5], 10)] == ['New message after confirmation']
-    assert set(client.deleted_through) == {101, 102, 105}
-    assert client.blocked == {101, 102, 103, 104, 105}
-    saved_states = {info['sender_id']: bool(deleted) for _, info, deleted in app.saved_chats.list()}
-    assert saved_states == {100: True, 101: True, 102: True, 104: False, 105: False}
+        assert [m.message for m in await client.get_messages(users[1], 10)] == ['New message after confirmation']
+    assert client.calls == ['ReportSpamRequest', 'DeleteHistoryRequest']
+    assert set(client.deleted_through) == {101}
+    assert client.blocked == {101, 102, 103}
+    assert view.rows[BLOCKED][101].status == BLOCKED and not view.rows[BLOCKED][101].history_deleted
+
+    # Version 1.3.0 copies did not explicitly store block state.
+    old = app.saved_chats.save(102, names[2], [(9, None, False, 'Previously reviewed')], None)
+    app.saved_chats.mark_deleted(old)
     view.cancel_reads()
-    app.open_saved()
+    app.open_blocked()
     saved_view = app.review
     await saved_view.list_task
-    assert len(saved_view.rows[SAVED]) == 5
-    row = next(iter(saved_view.rows[SAVED].values()))
+    assert tuple(saved_view.tabs) == (BLOCKED,)
+    assert set(saved_view.rows[BLOCKED]) == {101, 102}
+    row = saved_view.rows[BLOCKED][101]
     saved_view.history(row)
     await saved_view.history_task
     saved_view.photos.toggle(row)
     await saved_view.photos.large_task
     assert saved_view.photos.original
     with patch('review.messagebox.askyesno', return_value=True):
-        saved_view.confirm()
+        saved_view.confirm_forget(row)
         await saved_view.action
         await saved_view.list_task
-    assert len(app.saved_chats.list()) == 4
-    print('OK bulk cancellation, pagination, partial failure, blocks preserved, offline viewer and removal')
+    assert set(saved_view.rows[BLOCKED]) == {102}
+    print('OK blocked pagination, single-button cleanup, newer messages protected, and previous conversations')
     root.destroy()
     tmp.cleanup()
 

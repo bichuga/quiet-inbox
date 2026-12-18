@@ -187,7 +187,7 @@ class Window:
         self.saved_login = (aid, ahash, saved) if saved is not None else None
         self.page('01   /   CONNECT', 'Connect your Telegram account')
         if self.saved_chats.path.is_file():
-            self.button('Saved chats', self.open_saved, False)
+            self.button('Blocked', self.open_blocked, False)
         if self.saved_login:
             self.label('Your Telegram sign-in is saved for this Windows user. You’ll reconnect in Preview.')
             self.button('Reconnect to Telegram', self.resume_saved)
@@ -231,10 +231,10 @@ class Window:
             number.focus_set()
         self.label('This app uses the Telegram API with full account access. Remembered sign-ins stay in Windows Credential Manager.', 13)
 
-    def open_saved(self):
-        self.review = Review(self, None, saved_only=True)
+    def open_blocked(self):
+        self.review = Review(self, None, offline=True)
 
-    def close_saved(self):
+    def close_blocked(self):
         if self.review.action:
             self.review.note.configure(text='Please wait for the current action to finish.')
             return
@@ -434,7 +434,7 @@ class Window:
             self.task.cancel()
 
     def close(self):
-        if self.review and self.review.saved_only:
+        if self.review and self.review.offline:
             if self.review.action:
                 self.review.note.configure(text='Please wait for the current action to finish.')
                 return

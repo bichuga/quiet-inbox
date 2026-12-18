@@ -12,8 +12,8 @@ from photos import Photos, download, photo_key
 
 INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
 GREEN, RED = '#087657', '#b42b49'
-MATCHES, ARCHIVE, BLOCKED, SAVED = 'New matches', 'Archived', 'Blocked', 'Saved chats'
-STATES = {'preview': 'Preview', 'archived': 'Archived', 'partial': 'Muted', 'failed': 'Check chat'}
+MATCHES, BLOCKED = 'New matches', 'Blocked'
+STATES = {'preview': 'Preview', 'archived': 'Filtered', 'partial': 'Muted', 'failed': 'Check chat'}
 
 
 def clean(text):
@@ -46,10 +46,8 @@ class Chat:
     snippet: str = ''
     saved_id: int | None = None
     has_photo: bool = False
-
-    @property
-    def key(self):
-        return self.saved_id if self.saved_id is not None else self.user.id
+    blocked_on_telegram: bool = False
+    history_deleted: bool = False
 
     @property
     def name(self):
@@ -83,13 +81,12 @@ async def moderate(client, user, already_blocked=False, already_reported=False):
     return blocked, sent, ('Blocked. ' if blocked else 'Block not confirmed. ') + report
 
 
-async def snapshot(client, store, row, cached_photo=None, *, require_unknown=True):
+async def snapshot(client, store, row, cached_photo=None):
     peer = utils.get_input_peer(row.user)
     if not isinstance(peer, types.InputPeerUser):
         raise ValueError('Expected a private user')
     fresh = await client.get_entity(peer)
-    if (not isinstance(fresh, types.User) or fresh.id != row.user.id or fresh.is_self or
-            (require_unknown and not unknown(fresh))):
+    if not unknown(fresh) or fresh.id != row.user.id:
         raise ValueError('Could not confirm sender')
 
     history = []
@@ -97,9 +94,11 @@ async def snapshot(client, store, row, cached_photo=None, *, require_unknown=Tru
         history.append((message.id, message.date.isoformat() if message.date else None,
                         bool(message.out), content(message)))
     newest_id = max((message[0] for message in history), default=0)
-    if not newest_id and not require_unknown:
-        return peer, 0, None
+    if not newest_id and row.saved_id is not None:
+        return peer, 0, row.saved_id
     photo = cached_photo
+    if photo is None and row.has_photo and row.saved_id is not None:
+        photo = await asyncio.to_thread(store.image, row.saved_id)
     if photo is None and photo_key(fresh):
         photo = await download(client, fresh, True)
         if photo is None:
@@ -130,14 +129,14 @@ async def delete_saved_history(client, store, peer, newest_id, key):
 
 
 class Review:
-    def __init__(self, app, client, saved_only=False):
+    def __init__(self, app, client, offline=False):
         self.app, self.client = app, client
         self.px, self.font = app.px, app.font
-        self.saved_only = saved_only
-        self.rows = {SAVED: {}} if saved_only else {MATCHES: {}, ARCHIVE: {}, BLOCKED: {}, SAVED: {}}
-        self.tab = SAVED if saved_only else MATCHES
+        self.offline = offline
+        self.rows = {BLOCKED: {}} if offline else {MATCHES: {}, BLOCKED: {}}
+        self.tab = BLOCKED if offline else MATCHES
         self.list_task = self.history_task = self.action = None
-        self.bulk = self.bulk_stop = False
+        self.copies = {}
         self.reports = set()
         self.offset = 0
         self.active = None
@@ -156,14 +155,14 @@ class Review:
 
     def build(self):
         a, p = self.app, self.px
-        a.page('REVIEW', 'Saved chats' if self.saved_only else 'Chat review')
+        a.page('REVIEW', 'Blocked' if self.offline else 'Chat review')
         box = a.box
         top = tk.Frame(box, bg='white')
         top.pack(fill='x', pady=(p(6), p(13)))
         self.status = self.label(top, '', 14, INK, True)
         self.status.pack(side='left')
-        if self.saved_only:
-            self.button(top, 'Back', a.close_saved, PAPER, MUTED).pack(side='right')
+        if self.offline:
+            self.button(top, 'Back', a.close_blocked, PAPER, MUTED).pack(side='right')
         else:
             self.button(top, 'Sign out', a.sign_out, PAPER, MUTED).pack(side='right')
             self.mode = self.button(top, '', a.toggle, ACCENT, 'white')
@@ -198,6 +197,7 @@ class Review:
                   foreground=[('selected', ACCENT)])
         self.list = ttk.Treeview(left, columns=('date','state'), show='tree headings',
                                  style='Review.Treeview', selectmode='browse')
+        self.blocked_actions = tk.Menu(self.list, tearoff=False)
         for column, title, width in [('#0','Sender',202), ('date','Local time',118), ('state','Status',90)]:
             self.list.column(column, width=p(width), minwidth=p(50), anchor='w')
             self.list.heading(column, text=title, anchor='w')
@@ -210,6 +210,7 @@ class Review:
         self.list.pack(fill='both', expand=True)
         self.list.bind('<<TreeviewSelect>>', self.selected)
         self.list.bind('<ButtonRelease-1>', self.avatar_click)
+        self.list.bind('<Button-3>', self.blocked_menu)
         self.list.bind('<Return>', lambda e: self.photos.toggle(self.active))
         self.list.bind('<Map>', lambda e: self.photos.schedule())
         right = tk.Frame(middle, bg='white', width=p(414), height=height)
@@ -236,13 +237,13 @@ class Review:
         foot = tk.Frame(box, bg='white')
         foot.pack(fill='x', pady=(p(14), 0))
         self.next = self.button(foot, 'Load more', self.load_more, PAPER)
-        self.next.pack(side='left')
-        self.delete_all = self.button(foot, 'Delete all', self.start_bulk, RED, 'white')
-        self.act = self.button(foot, 'Block & Report', self.confirm, RED, 'white')
-        self.act.pack(side='right')
+        self.act = self.button(foot, 'Report spam', self.confirm, RED, 'white')
         self.unblock = self.button(foot, 'Unblock', self.confirm_unblock, GREEN, 'white')
         self.older = self.button(foot, 'Older messages', self.history_more, PAPER)
-        self.older.pack(side='right', padx=p(8))
+        if not self.offline:
+            self.next.pack(side='left')
+            self.act.pack(side='right')
+            self.older.pack(side='right', padx=p(8))
         self.note = self.label(box, '', 13)
         self.note.pack(fill='x', pady=(p(10), 0))
         self.switch(self.tab)
@@ -256,7 +257,7 @@ class Review:
 
     def mode_changed(self):
         self.mode.configure(text='Switch to Preview' if self.app.live else 'Turn on Live mode')
-        self.status.configure(text='LIVE    /    Auto-mute and archive on' if self.app.live else
+        self.status.configure(text='LIVE    /    Automatic filtering on' if self.app.live else
                               'PREVIEW    /    Automatic filtering off', fg=GREEN if self.app.live else ACCENT)
 
     def write(self, text):
@@ -273,70 +274,41 @@ class Review:
         self.active = None
         self.name.configure(text='Select a sender')
         self.info.configure(text='Times use this PC’s local time zone.')
-        self.write('Choose a name to review messages.\n\nMessage attachments stay in Telegram. Deleted chats may have no messages left to show.')
+        self.write('Choose a name to review messages.')
         self.view_photo.configure(state='disabled')
         self.unblock.pack_forget()
         self.act.configure(state='disabled')
         self.older.configure(state='disabled')
 
-    def switch(self, tab, select=None):
+    def switch(self, tab, selected_block=None):
         if self.list_task:
             self.list_task.cancel()
         self.tab = tab
         for key, button in self.tabs.items():
             button.configure(bg=ACCENT if key == tab else PAPER, fg='white' if key == tab else MUTED)
         self.hint.configure(text={
-            MATCHES: 'First messages matched since sign-in. Only you can block or report someone.',
-            ARCHIVE: 'Archived non-contacts from Telegram, including chats archived outside Quiet Inbox.',
-            BLOCKED: 'Your Telegram block list. The time column shows when each person was blocked.',
-            SAVED: 'Conversations and profile photos you can review later. The time column shows when each was saved.'
+            MATCHES: 'First messages matched since sign-in.',
+            BLOCKED: 'Select a blocked sender to review their messages or profile photo.'
         }[tab])
         self.reset()
         self.photos.clear()
         self.list.delete(*self.list.get_children())
         self.next.configure(state='disabled')
-        if tab == BLOCKED:
-            self.delete_all.pack(side='left', padx=self.px(6))
-        else:
-            self.delete_all.pack_forget()
-        self.update_bulk_button()
         if tab == MATCHES:
             for row in self.rows[tab].values():
                 self.insert(row)
             self.note.configure(text='Waiting for new private chats.' if not self.rows[tab] else 'Select a name to review messages.')
-        elif tab == SAVED:
-            self.rows[SAVED].clear()
-            self.list_task = asyncio.create_task(self.fetch_saved(select))
         else:
-            self.rows[tab].clear()
+            self.rows[BLOCKED].clear()
             self.offset = 0
-            self.load_more()
+            self.copies = {}
+            self.load_more(selected_block)
 
     def refresh(self):
         if self.tab == MATCHES and self.active:
             self.history(self.active)
         else:
             self.switch(self.tab)
-
-    async def fetch_saved(self, select):
-        try:
-            entries = await asyncio.to_thread(self.app.saved_chats.list)
-        except Exception:
-            if self.tab == SAVED and not self.app.stopping:
-                self.note.configure(text='Could not open Saved chats. Click Refresh to try again.')
-            return
-        if self.tab != SAVED or self.app.stopping:
-            return
-        for key, info, deleted in entries:
-            user = types.User(info['sender_id'], first_name=info['name'])
-            row = Chat(user, datetime.fromisoformat(info['date']), 'Deleted' if deleted else 'Saved',
-                       saved_id=key, has_photo=info['has_photo'])
-            self.rows[SAVED][key] = row
-            self.insert(row)
-        self.note.configure(text=f'{len(entries)} saved chats.')
-        if select in self.rows[SAVED]:
-            self.list.selection_set(str(select))
-            self.list.see(str(select))
 
     async def read_saved(self, row):
         try:
@@ -350,14 +322,13 @@ class Review:
                 self.body.insert('end', ('You' if outgoing else 'Received') + '    ' + timestamp + '\n', 'when')
                 self.body.insert('end', text + '\n\n', ())
             self.body.configure(state='disabled')
-            self.note.configure(text='Deleted from Telegram.' if row.status == 'Deleted' else
-                                'Telegram deletion has not been confirmed.')
+            self.note.configure(text='Messages appear oldest first.')
         except Exception:
             if self.active is row and not self.app.stopping:
-                self.write('Could not open this saved chat.')
+                self.write('Could not load this conversation.')
 
     def insert(self, row):
-        uid = str(row.key)
+        uid = str(row.user.id)
         values = (stamp(row.date, True), row.status)
         options = dict(text='  ' + row.name, image=self.photos.icon(row), values=values)
         if self.list.exists(uid):
@@ -382,43 +353,57 @@ class Review:
             self.note.configure(text='New match. Select a sender to review the chat.')
         self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
 
-    def load_more(self):
+    def load_more(self, selected_block=None):
         self.next.configure(state='disabled')
-        self.note.configure(text='Loading from Telegram…')
-        self.list_task = asyncio.create_task(self.fetch(self.tab))
+        self.note.configure(text='Loading blocked senders…')
+        self.list_task = asyncio.create_task(self.fetch_blocked(selected_block))
 
-    async def fetch(self, tab):
-        try:
-            if tab == BLOCKED:
+    async def fetch_blocked(self, selected_block):
+        problem = ''
+        if not self.offset:
+            try:
+                entries = await asyncio.to_thread(self.app.saved_chats.list)
+                for key, info, deleted in entries:
+                    self.copies.setdefault(info['sender_id'], (key, info, bool(deleted)))
+            except Exception:
+                problem = 'Some earlier conversations could not be opened.'
+
+        batch, more = [], False
+        if not self.offline:
+            try:
                 page = await self.client(functions.contacts.GetBlockedRequest(offset=self.offset, limit=50))
                 users = {u.id: u for u in page.users if isinstance(u, types.User)}
-                batch = [Chat(users[b.peer_id.user_id], b.date, 'Blocked') for b in page.blocked
-                         if isinstance(b.peer_id, types.PeerUser) and b.peer_id.user_id in users]
+                batch = [Chat(users[b.peer_id.user_id], b.date, BLOCKED, blocked_on_telegram=True)
+                         for b in page.blocked if isinstance(b.peer_id, types.PeerUser)
+                         and b.peer_id.user_id in users]
                 self.offset += len(page.blocked)
                 more = bool(page.blocked) and self.offset < getattr(page, 'count', 0)
-            else:
-                # Page through all archive types, showing only non-contact private chats.
-                if self.offset == 0:
-                    self.dialogs = self.client.iter_dialogs(folder=1).__aiter__()
-                batch, more = [], True
-                for _ in range(100):
-                    try:
-                        d = await anext(self.dialogs)
-                    except StopAsyncIteration:
-                        more = False
-                        break
-                    self.offset += 1
-                    if unknown(d.entity):
-                        batch.append(Chat(d.entity, d.date, 'Archived'))
-            if self.tab != tab or self.app.stopping:
-                return
-            for row in batch:
-                self.rows[tab][row.user.id] = row
-                self.insert(row)
-            self.next.configure(state='normal' if more else 'disabled')
-            self.note.configure(text=f'{len(self.rows[tab])} senders shown.' + (' Load more to see older entries.' if more else ''))
-        except Exception:
-            self.note.configure(text='Could not load this list. Check your connection and click Refresh.')
+            except Exception:
+                problem = 'Could not refresh the Telegram block list.'
+                more = bool(self.offset)
+
+        if self.offline or (problem and not self.offset):
+            for _, info, deleted in self.copies.values():
+                if info.get('blocked', deleted):
+                    user = types.User(info['sender_id'], first_name=info['name'])
+                    batch.append(Chat(user, datetime.fromisoformat(info['date']), BLOCKED))
+
+        if self.tab != BLOCKED or self.app.stopping:
+            return
+        if selected_block and all(row.user.id != selected_block.user.id for row in batch):
+            batch.insert(0, selected_block)
+        for row in batch:
+            if row.user.id in self.copies:
+                row.saved_id, info, row.history_deleted = self.copies[row.user.id]
+                row.has_photo = info['has_photo']
+            self.rows[BLOCKED][row.user.id] = row
+            self.insert(row)
+        self.next.configure(state='normal' if more else 'disabled')
+        self.note.configure(text=problem or f'{len(self.rows[BLOCKED])} blocked senders shown.')
+        if selected_block:
+            uid = str(selected_block.user.id)
+            self.list.selection_set(uid)
+            self.list.see(uid)
 
     def selected(self, event=None):
         ids = self.list.selection()
@@ -481,119 +466,62 @@ class Review:
                 self.note.configure(text='Could not load messages. Click Refresh to try again.')
                 self.buttons()
 
+    def can_report(self, row):
+        return (row is not None and not self.offline and not self.app.stopping and
+                not self.action and not row.history_deleted and unknown(row.user))
+
     def buttons(self):
-        self.update_bulk_button()
         row = self.active
-        if not row:
-            return
-        if row.saved_id is not None:
-            self.act.configure(text='Remove saved chat', state='disabled' if self.action else 'normal')
-            self.unblock.pack_forget()
-            return
-        blocked = row.status == 'Blocked'
-        sent = row.user.id in self.reports
-        label = ('Reported' if sent else 'Report spam') if blocked else ('Block' if sent else 'Block & Report')
-        enabled = unknown(row.user) and not (blocked and sent) and not self.action
-        self.act.configure(text=label, state='normal' if enabled else 'disabled')
-        if blocked:
+        self.act.configure(state='normal' if self.can_report(row) else 'disabled')
+        if row and row.blocked_on_telegram:
             self.unblock.pack(side='right', padx=self.px(6), before=self.older)
             self.unblock.configure(state='disabled' if self.action else 'normal')
         else:
             self.unblock.pack_forget()
 
-    def update_bulk_button(self):
-        self.delete_all.configure(
-            text='Stop after current' if self.bulk else 'Delete all',
-            state='normal' if (self.bulk and not self.bulk_stop) or not self.action else 'disabled')
-
-    def start_bulk(self):
-        if self.bulk:
-            self.bulk_stop = True
-            self.update_bulk_button()
+    def blocked_menu(self, event):
+        if self.tab != BLOCKED or self.action or self.app.stopping:
             return
-        if self.action or self.app.stopping or self.tab != BLOCKED:
-            return
-        self.action = asyncio.create_task(self.perform_bulk())
-        self.buttons()
+        iid = self.list.identify_row(event.y)
+        row = self.rows[BLOCKED].get(int(iid)) if iid else None
+        if row and row.saved_id is not None:
+            menu = self.blocked_actions
+            menu.delete(0, 'end')
+            menu.add_command(label='Forget conversation', command=lambda: self.confirm_forget(row))
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
 
-    async def perform_bulk(self):
-        completed = attempted = empty = 0
-        last_key = None
-        result = ''
+    def confirm_forget(self, row):
+        if self.action or self.app.stopping:
+            return
+        if messagebox.askyesno('Forget conversation?', f'Remove the old conversation with {row.name} from Quiet Inbox?',
+                               default='no', parent=self.app.root):
+            self.action = asyncio.create_task(self.forget(row))
+            self.buttons()
+
+    async def forget(self, row):
         try:
-            self.note.configure(text='Checking the Telegram block list…')
-            users = {}
-            offset = 0
-            while True:
-                page = await asyncio.wait_for(self.client(functions.contacts.GetBlockedRequest(
-                    offset=offset, limit=50)), 25)
-                by_id = {u.id: u for u in page.users if isinstance(u, types.User) and not u.is_self}
-                for entry in page.blocked:
-                    if isinstance(entry.peer_id, types.PeerUser) and entry.peer_id.user_id in by_id:
-                        user = by_id[entry.peer_id.user_id]
-                        users[user.id] = Chat(user, entry.date, 'Blocked')
-                offset += len(page.blocked)
-                if not page.blocked or offset >= getattr(page, 'count', 0):
-                    break
-            if not users:
-                result = 'No blocked private chats to delete.'
-                return
-            if not messagebox.askyesno('Delete all blocked chats?',
-                    f'Delete your Telegram chat history for {len(users)} blocked senders?\n\n'
-                    'This includes any blocked contacts and leaves the senders blocked.',
-                    default='no', icon='warning', parent=self.app.root):
-                result = 'Deletion cancelled.'
-                return
-            self.bulk, self.bulk_stop = True, False
-            self.update_bulk_button()
-            for row in users.values():
-                if self.bulk_stop or self.app.stopping:
-                    break
-                attempted += 1
-                self.note.configure(text=f'Checking chat {attempted} of {len(users)}…')
-                try:
-                    peer, newest, key = await asyncio.wait_for(
-                        snapshot(self.client, self.app.saved_chats, row, require_unknown=False), 90)
-                    if key is None:
-                        empty += 1
-                        continue
-                    last_key = key
-                    deleted = await delete_saved_history(self.client, self.app.saved_chats, peer, newest, key)
-                except Exception:
-                    continue
-                if deleted:
-                    completed += 1
-                    self.discard_deleted(row.user.id)
-            result = (f'{completed} of {attempted} chats marked Deleted.'
-                      + (f' {empty} already had no history.' if empty else '')
-                      + (' Stopped.' if self.bulk_stop else '')
-                      + (' Check Telegram for any remaining chats.' if completed + empty != attempted else ''))
+            await asyncio.to_thread(self.app.saved_chats.remove_sender, row.user.id)
         except Exception:
-            result = 'Could not finish checking the Telegram block list.'
+            if not self.app.stopping:
+                self.note.configure(text='Could not remove the conversation.')
+        else:
+            if self.tab == BLOCKED and not self.app.stopping:
+                self.switch(BLOCKED)
         finally:
             self.action = None
-            self.bulk = self.bulk_stop = False
             if not self.app.stopping:
                 self.buttons()
-                if last_key is not None and self.tab in (BLOCKED, SAVED):
-                    self.switch(SAVED, last_key)
-                if result:
-                    messagebox.showinfo('Delete all', result, parent=self.app.root)
-
-    def discard_deleted(self, uid):
-        for tab in (MATCHES, ARCHIVE):
-            self.rows[tab].pop(uid, None)
-            if tab == self.tab and self.list.exists(str(uid)):
-                self.list.delete(str(uid))
-        self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
 
     def confirm_unblock(self):
         row = self.active
-        if self.action or self.app.stopping or not row or row.status != 'Blocked':
+        if self.action or self.app.stopping or not row or not row.blocked_on_telegram:
             return
         if not messagebox.askyesno('Unblock sender?',
-                f'Unblock {row.name} (Telegram ID {row.user.id})?\n\nThey may be able to message you again. '
-                'This keeps previous reports, mutes and archive settings in place.',
+                f'Unblock {row.name} (Telegram ID {row.user.id})?\n\n'
+                'They may be able to message you again. Previous reports remain submitted.',
                 parent=self.app.root, default='no'):
             return
         self.action = asyncio.create_task(self.perform_unblock(row))
@@ -605,6 +533,8 @@ class Review:
         try:
             peer = utils.get_input_peer(row.user)
             ok = await self.client(functions.contacts.UnblockRequest(peer))
+            if ok:
+                await asyncio.to_thread(self.app.saved_chats.mark_unblocked, uid)
         except Exception:
             ok = False
         finally:
@@ -612,109 +542,69 @@ class Review:
         if self.app.stopping:
             return
         if not ok:
-            self.note.configure(text='Unblock not confirmed. Refresh the Blocked list to check.')
+            self.note.configure(text='Could not finish updating the Blocked list. Click Refresh to check.')
             self.buttons()
             return
         self.rows[BLOCKED].pop(uid, None)
-        for tab in (MATCHES, ARCHIVE):
-            item = self.rows[tab].get(uid)
-            if item:
-                item.status = 'Archived' if tab == ARCHIVE else 'Unblocked'
-                if self.tab == tab:
-                    self.insert(item)
         if self.tab == BLOCKED:
-            # A removal shifts the server's offsets, so restart pagination.
             self.switch(BLOCKED)
-        elif self.active and self.active.user.id == uid:
-            self.history(self.active)
         self.buttons()
-        self.note.configure(text=f'Unblocked {row.name[:32]}. Previous reports and chat settings are unchanged.')
+        self.note.configure(text=f'Unblocked {row.name[:32]}.')
 
     def confirm(self):
         row = self.active
-        if not row or self.action or self.app.stopping:
+        if not self.can_report(row):
             return
-        if row.saved_id is not None:
-            if messagebox.askyesno('Remove saved chat?', f'Remove {row.name} from Saved chats?',
-                                   default='no', parent=self.app.root):
-                self.action = asyncio.create_task(self.remove_saved(row))
-                self.buttons()
+        text = (f'{row.name}\nTelegram ID {row.user.id}\n\n'
+                'Report spam? Quiet Inbox will block this sender and remove your copy of the Telegram '
+                'conversation. Telegram may review reported messages.')
+        if not messagebox.askyesno('Report spam', text, default='no', icon='warning', parent=self.app.root):
             return
-        if not unknown(row.user):
-            return
-        blocked = row.status == 'Blocked'
-        sent = row.user.id in self.reports
-        if sent and blocked:
-            return
-        text = f'{row.name}\nTelegram ID {row.user.id}\n\n'
-        if not blocked:
-            text += 'Block this sender and delete the chat from your Telegram account?\n\n'
-        if not sent:
-            text += 'Send a spam report to Telegram if available? Telegram may review messages. Only report actual spam.'
-            if not blocked:
-                text += ' The block will still be attempted if reporting is unavailable. The chat is deleted only after the block succeeds.'
-        if not messagebox.askyesno(self.act['text'], text, default='no', icon='warning', parent=self.app.root):
-            return
-        self.action = asyncio.create_task(self.perform(row, blocked, sent, self.photos.original))
+        self.action = asyncio.create_task(self.perform(row, self.photos.original))
         self.buttons()
-        self.note.configure(text='Waiting for Telegram…')
+        self.note.configure(text='Working…')
 
-    async def remove_saved(self, row):
-        try:
-            await asyncio.to_thread(self.app.saved_chats.remove, row.saved_id)
-        except Exception:
-            self.note.configure(text='Could not remove this saved chat.')
-        else:
-            if self.tab == SAVED:
-                self.switch(SAVED)
-        finally:
-            self.action = None
-            if not self.app.stopping:
-                self.buttons()
-
-    async def perform(self, row, blocked, sent, cached_photo=None):
-        key = None
-        deleted = False
+    async def perform(self, row, cached_photo=None):
+        blocked = None
         result = ''
         try:
-            if not blocked:
-                try:
-                    peer, newest, key = await asyncio.wait_for(
-                        snapshot(self.client, self.app.saved_chats, row, cached_photo), 90)
-                except Exception:
-                    result = 'Could not prepare this chat. No changes were made in Telegram.'
-                    return
-            success, reported, result = await moderate(self.client, row.user, blocked, sent)
+            try:
+                peer, newest, key = await asyncio.wait_for(
+                    snapshot(self.client, self.app.saved_chats, row, cached_photo), 90)
+            except Exception:
+                result = 'Could not prepare this conversation. No changes were made in Telegram.'
+                return
+
+            uid = row.user.id
+            success, reported, result = await moderate(
+                self.client, row.user, row.blocked_on_telegram, uid in self.reports)
             if reported:
-                self.reports.add(row.user.id)
-            if success:
-                for tab in (MATCHES, ARCHIVE, BLOCKED):
-                    rows = self.rows[tab]
-                    if row.user.id in rows:
-                        rows[row.user.id].status = 'Blocked'
-                        if tab == self.tab:
-                            self.insert(rows[row.user.id])
-            if success and key is not None:
-                try:
-                    deleted = await delete_saved_history(self.client, self.app.saved_chats, peer, newest, key)
-                except Exception:
-                    pass
-                if deleted:
-                    self.discard_deleted(row.user.id)
-                    result += ' Deleted from Telegram.'
-                else:
-                    result += ' Telegram deletion was not confirmed.'
+                self.reports.add(uid)
+            if not success:
+                return
+
+            date = row.date if row.blocked_on_telegram else datetime.now(timezone.utc)
+            blocked = Chat(row.user, date, BLOCKED, saved_id=key, blocked_on_telegram=True)
+            self.rows[MATCHES].pop(uid, None)
+            self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
+            if self.tab == MATCHES and self.list.exists(str(uid)):
+                self.list.delete(str(uid))
+            try:
+                await asyncio.to_thread(self.app.saved_chats.mark_blocked, key)
+                blocked.history_deleted = await delete_saved_history(self.client, self.app.saved_chats, peer, newest, key)
+            except Exception:
+                pass
+            if not blocked.history_deleted:
+                result += ' Telegram did not confirm the conversation was removed.'
         except Exception:
-            result = 'Could not confirm the result. Check the block list and try again later.'
+            result = 'Could not confirm the result. Check the Blocked list and try again.'
         except asyncio.CancelledError:
             return
         finally:
             self.action = None
             if not self.app.stopping and result:
-                if deleted and (self.active is row or self.tab == SAVED):
-                    self.switch(SAVED, key)
-                elif deleted and self.active and self.active.user.id == row.user.id:
-                    self.reset()
+                if blocked and (self.active is row or self.tab == BLOCKED):
+                    self.switch(BLOCKED, blocked)
                 self.note.configure(text=f'{row.name[:26]}   /   {result}')
                 self.buttons()
                 messagebox.showinfo('Telegram response', f'{row.name}\n\n{result}', parent=self.app.root)

@@ -59,17 +59,17 @@ class Photos:
         self.original = self.large = self.render_pending = self.render_size = None
 
     def key(self, row):
-        if row.saved_id is not None:
-            return ('saved', row.saved_id) if row.has_photo else None
+        if row.saved_id is not None and row.has_photo:
+            return ('saved', row.saved_id)
         return photo_key(row.user)
 
     async def image(self, row, big):
-        if row.saved_id is not None:
+        if row.saved_id is not None and row.has_photo:
             return await asyncio.to_thread(self.view.app.saved_chats.image, row.saved_id)
         return await download(self.view.client, row.user, big)
 
     def icon(self, row):
-        uid = row.key
+        uid = row.user.id
         if uid not in self.icons:
             self.icons[uid] = thumbnail(initials(row, self.size * 3), self.size, self.root)
         return self.icons[uid]
@@ -96,16 +96,16 @@ class Photos:
                 task.add_done_callback(self.tasks.discard)
 
     async def load(self, row, key):
-        uid = str(row.key)
+        uid = str(row.user.id)
         try:
             async with self.queue:
                 if not self.view.list.bbox(uid):
                     self.requested.discard(key)
                     return
                 image = await self.image(row, False)
-            if image and not self.view.app.stopping and self.view.rows[self.view.tab].get(row.key) is row:
-                self.icons[row.key] = thumbnail(image, self.size, self.root)
-                self.view.list.item(uid, image=self.icons[row.key])
+            if image and not self.view.app.stopping and self.view.rows[self.view.tab].get(row.user.id) is row:
+                self.icons[row.user.id] = thumbnail(image, self.size, self.root)
+                self.view.list.item(uid, image=self.icons[row.user.id])
         except Exception:
             # A private, expired or invalid photo leaves the initials intact.
             return
