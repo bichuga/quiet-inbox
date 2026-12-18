@@ -22,14 +22,14 @@ You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram a
 
 1. **Install.** Download [QuietInbox-Setup.msi](https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi), open it, choose **Install**, then **Finish**. To reopen it, search Start for **Quiet Inbox**. The portable version runs directly from the EXE.
 2. **Connect once.** In Quiet Inbox, choose **Open my.telegram.org**. Sign in there, choose **API development tools** and create an application if prompted. Enter an app title, a unique short name and Desktop as the platform. Copy **App api_id** and **App api_hash** into Quiet Inbox. [Telegram's instructions](https://core.telegram.org/api/obtaining_api_id) explain how to get them.
-3. **Sign in.** Choose **Continue to QR sign-in**. On your phone, open Telegram > Settings > Devices > Link Desktop Device. Scan the code on your own PC, approve the login and enter your two-step password if requested. Never share a login QR code, API hash or password.
+3. **Sign in.** Choose **Continue to QR sign-in**. On your phone, open Telegram > Settings > Devices > Link Desktop Device. Scan the code on your own PC, approve the login and enter your two-step password if requested. Leave **Keep me signed in on this PC** selected to reconnect automatically on later launches. Never share a login QR code, API hash or password.
 4. **Review.** Select a name to see available messages and local timestamps. Switch between Preview and Live without signing in again. Keep the window open or minimized while you want filtering.
 
 The installer and portable app are unsigned. Windows may display an unknown-publisher warning. Download only from this repository and check the [release checksums](https://github.com/bichuga/quiet-inbox/releases/latest/download/SHA256SUMS.txt) before running. If you do not trust the file, stop.
 
 ## Updates
 
-Quiet Inbox checks this repository's latest stable release after startup and once a day while open. Choose **Check for updates** in the footer to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens on the Telegram sign-in screen. The portable app opens the release page so you can download the new EXE.
+Quiet Inbox checks this repository's latest stable release after startup and once a day while open. Choose **Check for updates** in the footer to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens and reconnects if there is a saved sign-in. The portable app opens the release page so you can download the new EXE.
 
 If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app updates.
 
@@ -60,13 +60,15 @@ Choose **Load more** to see additional senders. The message panel shows the late
 
 ## Privacy and removal
 
-Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. It keeps the review list and login session in memory. The app keeps profile photos in memory and does not save a chat database. Update checks contact GitHub to read release information.
+Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. The app keeps the review list and profile photos in memory and does not save a chat database. Update checks contact GitHub to read release information.
 
-After successful sign-in, the API ID and hash are saved in Windows Credential Manager for this Windows user on this PC. Other software running as you may be able to access the entry. The app does not save your two-step password. Sign in with a fresh QR code on each launch.
+Windows Credential Manager stores your API ID and hash for your Windows user on this PC. When **Keep me signed in on this PC** is selected, the desktop app also saves the Telegram session key under **Quiet Inbox - Telegram session**. Treat the session key like a password because it can grant access to your Telegram account. Software running as your Windows user may be able to read it. Your two-step password is never saved. [Telethon session documentation](https://docs.telethon.dev/en/stable/concepts/sessions.html#string-sessions)
 
-Close the app or choose **Sign out** to stop. If it closes unexpectedly, open Telegram > Settings > Devices and end the Quiet Inbox session. To clear the API details, choose **Forget saved API details** on the connection screen, or remove **Quiet Inbox - Telegram API** from Windows Credential Manager > Windows Credentials. The portable, desktop and command-line versions share this entry.
+Closing Quiet Inbox stops filtering and keeps a remembered sign-in. **Sign out** removes it and asks Telegram to end the session. If Telegram cannot confirm sign-out, you can end the session in Telegram > Settings > Devices. **Forget saved sign-in** on the connection screen removes the local copy. Use Telegram's Devices screen to end it remotely.
 
-Uninstall through Windows Settings > Apps > Installed apps, or delete the portable EXE. Uninstalling leaves the saved API details and changes in Telegram in place.
+To clear the API details too, choose **Forget saved API details**. You can also remove the **Quiet Inbox - Telegram API** and **Quiet Inbox - Telegram session** entries in Windows Credential Manager > Windows Credentials. The installer and portable EXE share both entries. The command-line client shares the API entry and uses a temporary sign-in.
+
+To remove the app, uninstall it through Windows Settings > Apps > Installed apps, or delete the portable EXE. Use **Sign out** and **Forget saved API details** first if you want to clear your sign-in and API details from this PC. Changes already made in Telegram remain on your account.
 
 ## For developers
 
@@ -77,12 +79,13 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r build-requirements.txt
 .\.venv\Scripts\python.exe test_filter.py .
 .\.venv\Scripts\python.exe test_vault.py .
+.\.venv\Scripts\python.exe test_session.py
 .\.venv\Scripts\python.exe test_review.py
 .\.venv\Scripts\python.exe test_updates.py
 .\.venv\Scripts\python.exe desktop.py --self-test
 .\.venv\Scripts\python.exe build.py
 ~~~
 
-The offline tests use simulated Telegram data. The credential test creates and removes a temporary Windows vault entry with dummy data. Run test_review.py --demo to preview fictional conversations. Run desktop.py to launch from source. The optional quiet_inbox.py command-line client supports --apply. The GUI always starts in Preview.
+The offline tests use simulated Telegram data. The credential tests create and remove temporary Windows vault entries with dummy data. Run test_review.py --demo to preview fictional conversations. Run desktop.py to launch from source. The optional quiet_inbox.py command-line client supports --apply. The GUI always starts in Preview.
 
 Build outputs are in dist. The build runs the packaged GUI self-test and bundles [third-party notices](NOTICES.txt). To report a bug, remove private names, message text, login codes and API details from any screenshots or logs before posting.

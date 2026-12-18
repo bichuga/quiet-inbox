@@ -108,7 +108,7 @@ class Review:
         top.pack(fill='x', pady=(p(6), p(13)))
         self.status = self.label(top, '', 14, INK, True)
         self.status.pack(side='left')
-        self.button(top, 'Sign out', a.stop, PAPER, MUTED).pack(side='right')
+        self.button(top, 'Sign out', a.sign_out, PAPER, MUTED).pack(side='right')
         self.mode = self.button(top, '', a.toggle, ACCENT, 'white')
         self.mode.pack(side='right', padx=p(8))
         self.mode_changed()

@@ -13,10 +13,11 @@ import pywintypes
 import qrcode
 import win32cred
 from telethon import TelegramClient, errors, events
-from telethon.sessions import MemorySession
+from telethon.sessions import StringSession
 
 from quiet_inbox import API_TARGET, inspect_chat, remember_api, saved_api, valid_api
 from review import Review, content
+from session_vault import forget_session, load_session, remember_session
 import updates
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +38,8 @@ class Window:
                          (root.winfo_screenwidth() - 48) / 991)
         self.logo = tk.PhotoImage(file=str(HERE / 'mark.png')).subsample(2)
         self.task = None
+        self.saved_login = None
+        self.signing_out = False
         self.review = None
         self.available_update = self.update_task = self.pending_install = None
         self.update_activity = self.cancel_download = None
@@ -126,7 +129,7 @@ class Window:
                 webbrowser.open(f'{updates.RELEASES}/tag/{update.tag}')
             return
         if not messagebox.askyesno('Update Quiet Inbox?',
-                f'Install {update.tag} and reopen Quiet Inbox? You will need to scan a new Telegram login code.',
+                f'Install {update.tag} and reopen Quiet Inbox? A saved Telegram sign-in will be reused.',
                 parent=self.root):
             return
         self.update_button_state('Downloading update…')
@@ -178,11 +181,28 @@ class Window:
     def setup(self):
         self.live = self.stopping = False
         aid, ahash, can_save = self.load_api()
+        saved = load_session(aid) if aid else None
+        self.saved_login = (aid, ahash, saved) if saved is not None else None
         self.page('01   /   CONNECT', 'Connect your Telegram account')
+        if self.saved_login:
+            self.label('Your Telegram sign-in is saved for this Windows user. You’ll reconnect in Preview.')
+            self.button('Reconnect to Telegram', self.resume_saved)
+            self.button('Forget saved sign-in', self.forget_login, False)
+            self.button('Forget saved API details', self.forget, False)
+            return
+
+        remember = tk.BooleanVar(self.root, value=True)
+
+        def remember_box():
+            tk.Checkbutton(self.box, text='Keep me signed in on this PC', variable=remember,
+                           font=self.font(14), bg='white', fg=INK, activebackground='white',
+                           anchor='w').pack(fill='x', pady=(self.px(8), 0))
+
         if aid:
             self.label('Your API details are saved on this PC. Use Telegram on your phone to sign in.')
             self.label('You will start in Preview. Chats stay in your inbox until you turn on Live mode.')
-            self.button('Continue to QR sign-in', lambda: self.start(aid, ahash, False))
+            remember_box()
+            self.button('Continue to QR sign-in', lambda: self.start(aid, ahash, False, remember.get()))
             self.button('Forget saved API details', self.forget, False)
         else:
             self.label('Get two details from Telegram once. Use your own account and keep both values private.')
@@ -198,27 +218,49 @@ class Window:
                 if not valid_api(a, b):
                     messagebox.showwarning('Check the two values', 'The ID is a number. The hash has 32 characters, using 0-9 and a-f.')
                     return
-                self.start(int(a), b, can_save)
+                self.start(int(a), b, can_save, can_save and remember.get())
 
+            if can_save:
+                remember_box()
             self.button('Continue to QR sign-in', submit)
             self.root.bind('<Return>', lambda e: submit())
             number.focus_set()
-        self.label('This app uses the Telegram API with full account access. Your login session stays in memory.', 13)
+        self.label('This app uses the Telegram API with full account access. Remembered sign-ins stay in Windows Credential Manager.', 13)
+
+    def resume_saved(self):
+        if self.saved_login:
+            aid, ahash, saved = self.saved_login
+            self.start(aid, ahash, False, True, saved)
+
+    def remove_saved_login(self):
+        if forget_session():
+            self.saved_login = None
+            return True
+        messagebox.showwarning('Quiet Inbox', 'Windows could not remove the saved sign-in. Remove Quiet Inbox - Telegram session in Windows Credential Manager.', parent=self.root)
+        return False
+
+    def forget_login(self):
+        if messagebox.askyesno('Forget saved sign-in?', 'Remove the saved session from this PC? To end it on Telegram too, go to Settings > Devices in Telegram.', parent=self.root):
+            self.remove_saved_login()
+            self.setup()
 
     def forget(self):
-        if messagebox.askyesno('Forget API details?', 'You will need your API ID and hash again next time.'):
+        if messagebox.askyesno('Forget API details?', 'Remove the API details and any saved sign-in from this PC? You will need the API details and a new QR scan next time.', parent=self.root):
+            if not self.remove_saved_login():
+                return
             try:
                 win32cred.CredDelete(API_TARGET, win32cred.CRED_TYPE_GENERIC)
             except pywintypes.error:
                 messagebox.showerror('Quiet Inbox', 'Check Windows Credential Manager to remove this entry.')
             self.setup()
 
-    def start(self, aid, ahash, save):
-        if self.task and not self.task.done():
+    def start(self, aid, ahash, save_api, remember, saved=None):
+        if self.closing or (self.task and not self.task.done()):
             return
+        self.signing_out = False
         self.page('02   /   SIGN IN', 'Connecting to Telegram...')
         self.button('Cancel', self.stop, False)
-        self.task = asyncio.create_task(self.session(aid, ahash, save))
+        self.task = asyncio.create_task(self.session(aid, ahash, save_api, remember, saved))
 
     def scan(self, url):
         self.page('02   /   SIGN IN', 'Scan with Telegram')
@@ -271,10 +313,12 @@ class Window:
                         value = None
         raise asyncio.TimeoutError
 
-    async def session(self, aid, ahash, save):
-        client = TelegramClient(MemorySession(), aid, ahash, device_model='Quiet Inbox',
+    async def session(self, aid, ahash, save_api, remember, saved):
+        client = TelegramClient(saved if saved is not None else StringSession(), aid, ahash,
+                                device_model='Quiet Inbox',
                                 sequential_updates=True, connection_retries=2)
-        connected = False
+        authorized = False
+        remembered = saved is not None
         problem = ''
 
         async def receive(event):
@@ -291,10 +335,26 @@ class Window:
                     self.review.note.configure(text='Could not finish checking a chat. Review your inbox in Telegram.')
 
         try:
-            await self.authenticate(client)
-            connected = True
-            if save and not remember_api(aid, ahash):
-                messagebox.showwarning('Quiet Inbox', 'Windows could not save the API details. You can continue for now.')
+            if remembered:
+                try:
+                    await asyncio.wait_for(client.connect(), 25)
+                    authorized = bool(await asyncio.wait_for(client.get_me(), 15))
+                except (errors.UnauthorizedError, errors.AuthKeyDuplicatedError):
+                    authorized = False
+                if not authorized:
+                    self.remove_saved_login()
+                    problem = 'The saved Telegram sign-in is no longer valid. Sign in again with a QR code.'
+                    return
+            else:
+                await self.authenticate(client)
+                authorized = True
+                if save_api and not remember_api(aid, ahash):
+                    remember = False
+                    messagebox.showwarning('Quiet Inbox', 'Windows could not save the API details or remember your sign-in. You can continue for now.', parent=self.root)
+                if remember:
+                    remembered = remember_session(aid, client.session)
+                    if not remembered:
+                        messagebox.showwarning('Quiet Inbox', 'Windows could not save your Telegram sign-in. You can continue for now.', parent=self.root)
             self.review = Review(self, client)
             client.add_event_handler(receive, events.NewMessage(incoming=True))
             await client.disconnected
@@ -320,9 +380,12 @@ class Window:
                     self.review.action.cancel()
                 self.review.cancel_reads()
                 self.review = None
-            self.page('DISCONNECTING', 'Closing your session...')
+            sign_out = self.signing_out or (authorized and not remembered)
+            self.page('DISCONNECTING', 'Signing out…' if sign_out else 'Disconnecting from Telegram…')
+            if self.signing_out and remembered:
+                self.remove_saved_login()
             try:
-                if connected:
+                if authorized and sign_out:
                     if not client.is_connected():
                         await asyncio.wait_for(client.connect(), 8)
                     if not await asyncio.wait_for(client.log_out(), 8):
@@ -330,21 +393,27 @@ class Window:
             except Exception:
                 messagebox.showwarning('Check Telegram devices', 'Sign-out unconfirmed. Open Telegram > Settings > Devices and end the Quiet Inbox session.')
             finally:
-                if client.is_connected():
-                    await client.disconnect()
-                if self.closing:
-                    self.finished = True
-                else:
-                    self.setup()
-                    if problem:
-                        messagebox.showerror('Quiet Inbox', problem)
+                try:
+                    if client.is_connected():
+                        await client.disconnect()
+                finally:
+                    if self.closing:
+                        self.finished = True
+                    else:
+                        self.setup()
+                        if problem:
+                            messagebox.showerror('Quiet Inbox', problem, parent=self.root)
 
-    def stop(self):
+    def sign_out(self):
+        self.stop(sign_out=True)
+
+    def stop(self, sign_out=False):
         if self.review and self.review.action:
             self.closing = False
             self.review.note.configure(text='Please wait for Telegram to finish the current action before signing out.')
             return
         if not self.stopping and self.task and not self.task.done():
+            self.signing_out = sign_out
             self.stopping = True
             self.live = False
             self.task.cancel()
@@ -376,6 +445,7 @@ async def main():
         root.destroy()
         return
     app = Window(root)
+    app.resume_saved()
     root.after(2000, app.scheduled_update_check)
     while not app.finished:
         root.update()
