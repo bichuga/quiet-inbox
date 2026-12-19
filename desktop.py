@@ -309,9 +309,9 @@ class Window:
             self.auto_spam = None
         else:
             if not messagebox.askyesno('Turn on auto block & report?',
-                    'Enable Live filtering and automatically report and block new senders whose messages '
-                    'match clear scam patterns? Telegram may review reported messages. '
-                    'Other new matches stay available for review.',
+                    'Enable Live filtering and automatically block people who start a new private chat '
+                    'and are outside your Telegram contacts? Quiet Inbox will also report them when Telegram '
+                    'allows it. This applies even to legitimate first-time senders.',
                     default='no', parent=self.root):
                 return
             self.live = True

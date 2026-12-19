@@ -7,9 +7,8 @@ from tkinter import messagebox, ttk
 import unicodedata
 
 from telethon import functions, types, utils
-from quiet_inbox import filter_opening_chat, find_opening_chat, unknown
+from quiet_inbox import filter_opening_chat, find_opening_chat, opening_messages, unknown
 from photos import Photos, download, photo_key
-from spam import looks_like_spam
 
 INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
 GREEN, RED = '#087657', '#b42b49'
@@ -56,15 +55,15 @@ class Chat:
 
 
 async def moderate(client, user, already_blocked=False, already_reported=False, *,
-                   allowed=lambda: True, require_report=False):
+                   allowed=lambda: True, automatic=False):
     """Report first because blocking can remove the reporting option."""
     if not allowed():
         return False, False, 'Moderation stopped.'
-    if not unknown(user):
+    if not unknown(user, include_verified=automatic):
         return False, False, 'No action taken. This sender is not an unknown private user.'
     peer = utils.get_input_peer(user)
     fresh = await client.get_entity(peer)
-    if not unknown(fresh) or fresh.id != user.id:
+    if not unknown(fresh, include_verified=automatic) or fresh.id != user.id:
         return False, False, 'Could not confirm a non-contact. No action taken.'
     if not allowed():
         return False, False, 'Moderation stopped.'
@@ -72,17 +71,16 @@ async def moderate(client, user, already_blocked=False, already_reported=False, 
     report = 'Reported earlier.' if sent else 'Spam reporting unavailable for this chat.'
     if not sent:
         try:
-            data = await client(functions.messages.GetPeerSettingsRequest(peer))
-            if not allowed():
-                return already_blocked, sent, 'Moderation stopped.'
-            if data.settings.report_spam:
-                sent = bool(await client(functions.messages.ReportSpamRequest(peer)))
-                report = 'Spam report sent.' if sent else 'Spam report not confirmed.'
+            async with asyncio.timeout(10 if automatic else None):
+                data = await client(functions.messages.GetPeerSettingsRequest(peer))
+                if not allowed():
+                    return already_blocked, sent, 'Moderation stopped.'
+                if data.settings.report_spam:
+                    sent = bool(await client(functions.messages.ReportSpamRequest(peer)))
+                    report = 'Spam report sent.' if sent else 'Spam report not confirmed.'
         except Exception:
             report = 'Spam report not confirmed.'
     blocked = already_blocked
-    if require_report and not sent:
-        return blocked, sent, report
     if not blocked and allowed():
         try:
             blocked = bool(await client(functions.contacts.BlockRequest(peer)))
@@ -238,7 +236,7 @@ class Review:
         scroll.pack(side='right', fill='y')
         self.list.pack(fill='both', expand=True)
         self.list.bind('<<TreeviewSelect>>', self.selected)
-        self.list.bind('<ButtonRelease-1>', self.avatar_click)
+        self.list.bind('<ButtonRelease-1>', self.row_click)
         self.list.bind('<Button-3>', self.blocked_menu)
         self.list.bind('<Return>', lambda e: self.photos.toggle(self.active))
         self.list.bind('<Map>', lambda e: self.photos.schedule())
@@ -296,24 +294,32 @@ class Review:
     async def receive(self, event):
         token = self.app.auto_spam
         live = self.app.live
-        opening = await find_opening_chat(self.client, event)
+        opening = await find_opening_chat(self.client, event, auto=token is not None)
         if opening is None or self.app.stopping:
+            return
+        if token is not None and token is not self.app.auto_spam:
             return
 
         def still_enabled():
             return (token is not None and token is self.app.auto_spam and
                     self.app.live and not self.app.stopping)
 
-        result = await filter_opening_chat(self.client, opening, live,
-                                           lambda: self.app.live and not self.app.stopping)
+        try:
+            result = await filter_opening_chat(self.client, opening, live,
+                                               lambda: self.app.live and not self.app.stopping)
+        except Exception:
+            if not still_enabled():
+                raise
+            result = 'failed'
         if self.app.stopping:
             return
         user = opening.user
         self.add(user, event.date, result, content(event.message))
-        if (result == 'preview' or not still_enabled() or self.action or
-                user.id in self.auto_attempted or user.id in self.reports or
-                not any(not m.fwd_from and not m.reply_to and looks_like_spam(m.message)
-                        for m in opening.messages)):
+        if result == 'preview' or not still_enabled() or user.id in self.auto_attempted:
+            return
+        if self.action:
+            await asyncio.shield(self.action)
+        if not still_enabled() or self.action or user.id not in self.rows[MATCHES]:
             return
         self.auto_attempted.add(user.id)
         self.auto_running = True
@@ -328,14 +334,13 @@ class Review:
             async with asyncio.timeout(25):
                 if not still_enabled():
                     return
-                # Skip moderation if either party has sent or edited a message since the filter ran.
-                current = await self.client.get_messages(opening.peer, limit=6)
-                before = [(m.id, m.out, m.message) for m in opening.messages]
-                if (any(not isinstance(m, types.Message) for m in current) or
-                        [(m.id, m.out, m.message) for m in current] != before):
+                # New messages from this sender are fine. A reply from us changes the decision.
+                if not await opening_messages(self.client, opening.peer, opening.messages[-1].id,
+                                              allow_long=True):
                     return
                 blocked, reported, result = await moderate(
-                    self.client, user, allowed=still_enabled, require_report=True)
+                    self.client, user, already_reported=user.id in self.reports,
+                    allowed=still_enabled, automatic=True)
             if reported:
                 self.reports.add(user.id)
             if blocked and not self.app.stopping:
@@ -443,15 +448,20 @@ class Review:
             self.list.insert('', 0 if self.tab == MATCHES else 'end', iid=uid, **options)
         self.photos.schedule()
 
-    def avatar_click(self, event):
+    def row_click(self, event):
         if len(self.list.selection()) > 1 or event.state & 5:  # Shift or Ctrl
             return
         uid = self.list.identify_row(event.y)
-        if not uid or self.list.identify_region(event.x, event.y) != 'tree':
+        row = self.rows[self.tab].get(int(uid)) if uid else None
+        if row is None:
             return
-        box = self.list.bbox(uid, '#0')
-        if box and 0 <= event.x - box[0] <= self.photos.size + self.px(4):
-            self.photos.toggle(self.rows[self.tab].get(int(uid)))
+        element = self.list.identify_element(event.x, event.y)
+        if element.rsplit('.', 1)[-1] == 'image':
+            self.photos.toggle(row)
+        elif row is not self.active:
+            self.history(row)
+        else:
+            self.photos.close()
 
     def add(self, user, date, status, message):
         row = Chat(user, date, STATES[status], message)

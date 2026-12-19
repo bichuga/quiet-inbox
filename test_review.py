@@ -13,7 +13,6 @@ from desktop import Window
 from quiet_inbox import OpeningChat
 from review import Review, BLOCKED, MATCHES, moderate, stamp
 from saved_chats import SavedChats
-from spam import looks_like_spam
 
 now = datetime(2026, 12, 18, 11, 45).astimezone()
 # Fictional senders and deliberately mangled pitches for the offline demo.
@@ -68,12 +67,14 @@ class Sample:
             user = await self.get_entity(user)
         texts = scripts[user.first_name]
         start = dates[user.id - 100]
-        return [t.Message(id=i+1, peer_id=t.PeerUser(user.id), date=start+timedelta(minutes=i),
+        return [t.Message(id=i+1, peer_id=t.PeerUser(user.id), from_id=t.PeerUser(user.id),
+                          date=start+timedelta(minutes=i),
                           message=msg) for i, msg in reversed(list(enumerate(texts)))
                 if (not offset_id or i+1 < offset_id) and i+1 > self.deleted_through.get(user.id, 0)][:limit]
 
-    async def iter_messages(self, user):
-        for message in await self.get_messages(user, limit=None):
+    async def iter_messages(self, user, reverse=False):
+        messages = await self.get_messages(user, limit=None)
+        for message in reversed(messages) if reverse else messages:
             yield message
 
     async def __call__(self, req):
@@ -108,57 +109,55 @@ class Sample:
         return True
 
 async def check_auto_mode(app):
-    credential_spam = 'Reply with your Telegram verification code so I can fix your login.'
-    fee_spam = 'Remote job offer. Pay the registration fee today to get started.'
-    investment_spam = 'Guaranteed daily profit. Deposit 100 USDT to my trading pool.'
-    normal = 'Never share your Telegram verification code with anyone.'
-    assert all(looks_like_spam(text) for text in (credential_spam, fee_spam, investment_spam))
-    assert not any(looks_like_spam(text) for text in (
-        normal, 'Can we discuss the remote job?', 'Enter your verification code in Telegram.',
-        'We accept Bitcoin for an order', 'This fee is refundable'))
-
     app.setup()
     client = Sample()
     view = app.review = Review(app, client)
 
-    async def deliver(index, text, different_history=False):
+    async def deliver(index, text, *, burst=False, reply=False):
         user = users[index]
         with patch.dict(scripts, {names[index]: [text]}):
             message = (await client.get_messages(user, 1))[0]
             event = SimpleNamespace(message=message, date=message.date)
             opening = OpeningChat(t.InputPeerUser(user.id, user.access_hash), user, [message])
-            if different_history:
-                scripts[names[index]].append('A reply arrived while filtering')
+            if burst:
+                scripts[names[index]].extend(f'Follow-up {n}' for n in range(7))
+            history = await client.get_messages(user, 10)
+            if reply:
+                history.insert(0, t.Message(2, t.PeerUser(user.id), out=True, message='My reply'))
             with (patch('review.find_opening_chat', return_value=opening),
-                  patch('review.filter_opening_chat', return_value='archived')):
+                  patch('review.filter_opening_chat', return_value='archived'),
+                  patch.object(client, 'get_messages', wraps=client.get_messages) as load):
+                if reply:
+                    load.return_value = history
                 await view.receive(event)
 
     with patch('desktop.messagebox.askyesno', return_value=False):
         view.auto_mode.invoke()
     assert app.auto_spam is None and not app.live
-    await deliver(0, credential_spam)
+    await deliver(0, 'Are you near me?')
     assert not client.calls
     with patch('desktop.messagebox.askyesno', return_value=True):
         view.auto_mode.invoke()
     assert app.auto_spam is not None and app.live
-    await deliver(0, credential_spam)
+    await deliver(0, 'Are you near me?')
     assert client.calls == ['ReportSpamRequest', 'BlockRequest']
     assert 100 in view.rows[BLOCKED] and 100 not in view.rows[MATCHES]
-    await deliver(0, credential_spam)
-    await deliver(2, normal)
-    await deliver(3, fee_spam, different_history=True)
-    assert client.calls == ['ReportSpamRequest', 'BlockRequest']
+    await deliver(0, 'Are you near me?')
+    await deliver(2, 'Hello', burst=True)
+    await deliver(3, 'Hi', reply=True)
+    assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2
+    assert 103 in view.rows[MATCHES] and 103 not in client.blocked
 
     client.eligible = False
-    await deliver(4, investment_spam)
-    assert 104 in view.rows[MATCHES] and 104 not in client.blocked
+    await deliver(4, 'Hello there')
+    assert 104 in view.rows[BLOCKED] and 104 in client.blocked
     client.eligible = True
     client.on_report = app.toggle_auto
-    await deliver(5, fee_spam)
+    await deliver(5, 'How are you?')
     assert app.auto_spam is None and app.live and 105 not in client.blocked
-    assert client.calls == ['ReportSpamRequest', 'BlockRequest', 'ReportSpamRequest']
+    assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2 + ['BlockRequest', 'ReportSpamRequest']
     view.cancel_reads()
-    print('OK automatic opt-in, scam patterns, changed history, unavailable reports, and stopping before block')
+    print('OK opt-in, plain greetings, opening bursts, outgoing replies, declined reporting and stopping before block')
 
 
 async def main():
@@ -264,6 +263,15 @@ async def main():
     await view.photos.large_task
     assert view.photos.large and client.downloads[-1] == (101, True)
     assert view.photos.viewer.master is view.panel
+    click = SimpleNamespace(x=12, y=40, state=0)
+    transcript = view.body.get('1.0', 'end')
+    with patch.object(view.list, 'identify_row', return_value='101'), \
+            patch.object(view.list, 'identify_element', side_effect=['Treeitem.text', 'Treeitem.image']):
+        view.row_click(click)
+        assert view.photos.viewer is None and view.body.get('1.0', 'end') == transcript
+        view.row_click(click)
+        await view.photos.large_task
+    assert view.photos.viewer is not None
     downloads = len(client.downloads)
     with patch.object(view.panel, 'winfo_width', return_value=480), \
             patch.object(view.panel, 'winfo_height', return_value=360):

@@ -72,10 +72,11 @@ def remember_api(api_id, api_hash):
         return True
 
 
-def unknown(user):
+def unknown(user, *, include_verified=False):
     return (isinstance(user, types.User) and user.id != 777000
             and not (user.min or user.is_self or user.contact or user.mutual_contact
-                     or user.bot or user.deleted or user.verified or user.support))
+                     or user.bot or user.deleted or user.support)
+            and (include_verified or not user.verified))
 
 
 @dataclass
@@ -83,40 +84,72 @@ class OpeningChat:
     peer: types.InputPeerUser
     user: types.User
     messages: list[types.Message]
+    archived: bool = False
+    muted: bool = False
 
 
-async def find_opening_chat(client, event):
+async def opening_messages(client, peer, first_id, *, allow_long=False):
+    history = await client.get_messages(peer, limit=6)
+    if not history:
+        return
+    if len(history) >= 6:
+        if not allow_long:
+            return
+        # Fetch older messages only when the new arrival is the oldest visible message.
+        async with asyncio.timeout(12):
+            oldest = client.iter_messages(peer, reverse=True).__aiter__()
+            first = await anext(oldest, None)
+            if first is None or first.id != first_id:
+                return
+            history = [first]
+            async for message in oldest:
+                if not isinstance(message, types.Message) or message.out or message.sender_id != peer.user_id:
+                    return
+                history.append(message)
+            history.reverse()
+    if history[-1].id != first_id:
+        return
+    if any(not isinstance(m, types.Message) or m.out or m.sender_id != peer.user_id for m in history):
+        return
+    return history
+
+
+async def find_opening_chat(client, event, *, auto=False):
     if not event.is_private or event.out or event.sender_id != event.chat_id:
         return
-    if not unknown(await event.get_sender()):
+    if not unknown(await event.get_sender(), include_verified=auto):
         return
     peer = await event.get_input_chat()
     if not isinstance(peer, types.InputPeerUser) or peer.user_id != event.sender_id:
         return
 
-    # Only act on the first visible message. Allow a small burst from the same
-    # sender, but skip if there is older history, a reply or a service message.
-    history = await client.get_messages(peer, limit=6)
-    if not history or len(history) >= 6 or history[-1].id != event.id:
-        return
-    if any(not isinstance(m, types.Message) or m.out or m.sender_id != peer.user_id
-           for m in history):
+    history = await opening_messages(client, peer, event.id, allow_long=auto)
+    if not history:
         return
 
     # Recheck contact and chat state after fetching history. Skip uncertain cases.
     result = await client(functions.messages.GetPeerDialogsRequest(
         [types.InputDialogPeer(peer)]))
     user = next((u for u in result.users if u.id == peer.user_id), None)
-    if not unknown(user) or len(result.dialogs) != 1:
+    if not unknown(user, include_verified=auto) or len(result.dialogs) != 1:
         return
     d = result.dialogs[0]
     if (not isinstance(d, types.Dialog) or d.peer != types.PeerUser(peer.user_id)
-            or d.folder_id or d.pinned or isinstance(d.draft, types.DraftMessage)
-            or d.top_message != history[0].id or d.unread_count != len(history)
-            or d.read_outbox_max_id or d.notify_settings.mute_until is not None):
+            or d.pinned or isinstance(d.draft, types.DraftMessage)
+            or d.read_outbox_max_id):
         return
-
-    return OpeningChat(peer, user, history)
+    if d.top_message != history[0].id:
+        if not auto:
+            return
+        # The sender can add another message between reading the chat and its dialog.
+        history = await opening_messages(client, peer, event.id, allow_long=True)
+        if not history or history[0].id < d.top_message:
+            return
+    archived = bool(d.folder_id)
+    muted = d.notify_settings.mute_until is not None
+    if not auto and (archived or muted or d.unread_count != len(history)):
+        return
+    return OpeningChat(peer, user, history, archived, muted)
 
 
 async def filter_opening_chat(client, opening, apply, still_live=lambda: True):
@@ -124,15 +157,20 @@ async def filter_opening_chat(client, opening, apply, still_live=lambda: True):
     if not apply or not still_live():
         print(f'Preview: would mute and archive user {peer.user_id}.')
         return 'preview'
+    if opening.archived:
+        return 'archived'
     # A mute keeps subsequent messages in the archive. No deletion or blocking.
-    settings = types.InputPeerNotifySettings(
-        mute_until=datetime(2038, 1, 19, 3, 14, 7, tzinfo=timezone.utc))
-    ok = await client(functions.account.UpdateNotifySettingsRequest(
-        types.InputNotifyPeer(peer), settings))
-    if not ok:
-        print(f'Mute declined for {peer.user_id}. Skipped archive.')
-        return 'failed'
-    print(f'Muted {peer.user_id}.')
+    if not opening.muted:
+        settings = types.InputPeerNotifySettings(
+            mute_until=datetime(2038, 1, 19, 3, 14, 7, tzinfo=timezone.utc))
+        ok = await client(functions.account.UpdateNotifySettingsRequest(
+            types.InputNotifyPeer(peer), settings))
+        if not ok:
+            print(f'Mute declined for {peer.user_id}. Skipped archive.')
+            return 'failed'
+        print(f'Muted {peer.user_id}.')
+    if not still_live():
+        return 'partial'
     try:
         await client.edit_folder(peer, folder=1)
     except Exception:
