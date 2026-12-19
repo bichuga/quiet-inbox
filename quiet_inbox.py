@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from getpass import getpass
 
@@ -77,7 +78,14 @@ def unknown(user):
                      or user.bot or user.deleted or user.verified or user.support))
 
 
-async def inspect_chat(client, event, apply, still_live=lambda: True):
+@dataclass
+class OpeningChat:
+    peer: types.InputPeerUser
+    user: types.User
+    messages: list[types.Message]
+
+
+async def find_opening_chat(client, event):
     if not event.is_private or event.out or event.sender_id != event.chat_id:
         return
     if not unknown(await event.get_sender()):
@@ -108,6 +116,11 @@ async def inspect_chat(client, event, apply, still_live=lambda: True):
             or d.read_outbox_max_id or d.notify_settings.mute_until is not None):
         return
 
+    return OpeningChat(peer, user, history)
+
+
+async def filter_opening_chat(client, opening, apply, still_live=lambda: True):
+    peer = opening.peer
     if not apply or not still_live():
         print(f'Preview: would mute and archive user {peer.user_id}.')
         return 'preview'
@@ -127,6 +140,12 @@ async def inspect_chat(client, event, apply, still_live=lambda: True):
         return 'partial'
     print(f'Archived {peer.user_id}.')
     return 'archived'
+
+
+async def inspect_chat(client, event, apply, still_live=lambda: True):
+    opening = await find_opening_chat(client, event)
+    if opening:
+        return await filter_opening_chat(client, opening, apply, still_live)
 
 
 async def run(apply):

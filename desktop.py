@@ -15,8 +15,8 @@ import win32cred
 from telethon import TelegramClient, errors, events
 from telethon.sessions import StringSession
 
-from quiet_inbox import API_TARGET, inspect_chat, remember_api, saved_api, valid_api
-from review import Review, content
+from quiet_inbox import API_TARGET, remember_api, saved_api, valid_api
+from review import Review
 from saved_chats import SavedChats
 from session_vault import forget_session, load_session, remember_session
 import updates
@@ -182,6 +182,7 @@ class Window:
 
     def setup(self):
         self.live = self.stopping = False
+        self.auto_spam = None
         aid, ahash, can_save = self.load_api()
         saved = load_session(aid) if aid else None
         self.saved_login = (aid, ahash, saved) if saved is not None else None
@@ -299,6 +300,22 @@ class Window:
                 'Mute and archive matching new private chats across your Telegram account? Legitimate new senders can also be filtered. No messages will be deleted.'):
             return
         self.live = not self.live
+        if not self.live:
+            self.auto_spam = None
+        self.review.mode_changed()
+
+    def toggle_auto(self):
+        if self.auto_spam is not None:
+            self.auto_spam = None
+        else:
+            if not messagebox.askyesno('Turn on auto block & report?',
+                    'Enable Live filtering and automatically report and block new senders whose messages '
+                    'match clear scam patterns? Telegram may review reported messages. '
+                    'Other new matches stay available for review.',
+                    default='no', parent=self.root):
+                return
+            self.live = True
+            self.auto_spam = object()
         self.review.mode_changed()
 
     async def authenticate(self, client):
@@ -340,11 +357,7 @@ class Window:
             if self.stopping:
                 return
             try:
-                result = await inspect_chat(client, event, self.live, lambda: self.live and not self.stopping)
-                if result and not self.stopping:
-                    sender = await event.get_sender()
-                    if sender and not self.stopping:
-                        self.review.add(sender, event.date, result, content(event.message))
+                await self.review.receive(event)
             except Exception:
                 if not self.stopping:
                     self.review.note.configure(text='Could not finish checking a chat. Review your inbox in Telegram.')
@@ -389,6 +402,7 @@ class Window:
         finally:
             self.stopping = True
             self.live = False
+            self.auto_spam = None
             client.remove_event_handler(receive)
             if self.review:
                 if self.review.action:
@@ -423,7 +437,7 @@ class Window:
         self.stop(sign_out=True)
 
     def stop(self, sign_out=False):
-        if self.review and self.review.action:
+        if self.review and self.review.action and not self.review.auto_running:
             self.closing = False
             self.review.note.configure(text='Please wait for Telegram to finish the current action before signing out.')
             return
@@ -431,6 +445,7 @@ class Window:
             self.signing_out = sign_out
             self.stopping = True
             self.live = False
+            self.auto_spam = None
             self.task.cancel()
 
     def close(self):

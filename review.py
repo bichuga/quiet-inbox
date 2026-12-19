@@ -1,4 +1,4 @@
-"""Review private chats in memory. Each moderation request needs a user action."""
+"""Review private chats and manage explicitly enabled spam actions."""
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -7,8 +7,9 @@ from tkinter import messagebox, ttk
 import unicodedata
 
 from telethon import functions, types, utils
-from quiet_inbox import unknown
+from quiet_inbox import filter_opening_chat, find_opening_chat, unknown
 from photos import Photos, download, photo_key
+from spam import looks_like_spam
 
 INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
 GREEN, RED = '#087657', '#b42b49'
@@ -54,26 +55,35 @@ class Chat:
         return clean(utils.get_display_name(self.user)).strip()[:100] or self.user.username or f'User {self.user.id}'
 
 
-async def moderate(client, user, already_blocked=False, already_reported=False):
+async def moderate(client, user, already_blocked=False, already_reported=False, *,
+                   allowed=lambda: True, require_report=False):
     """Report first because blocking can remove the reporting option."""
+    if not allowed():
+        return False, False, 'Moderation stopped.'
     if not unknown(user):
         return False, False, 'No action taken. This sender is not an unknown private user.'
     peer = utils.get_input_peer(user)
     fresh = await client.get_entity(peer)
     if not unknown(fresh) or fresh.id != user.id:
         return False, False, 'Could not confirm a non-contact. No action taken.'
+    if not allowed():
+        return False, False, 'Moderation stopped.'
     sent = already_reported
     report = 'Reported earlier.' if sent else 'Spam reporting unavailable for this chat.'
     if not sent:
         try:
             data = await client(functions.messages.GetPeerSettingsRequest(peer))
+            if not allowed():
+                return already_blocked, sent, 'Moderation stopped.'
             if data.settings.report_spam:
                 sent = bool(await client(functions.messages.ReportSpamRequest(peer)))
                 report = 'Spam report sent.' if sent else 'Spam report not confirmed.'
         except Exception:
             report = 'Spam report not confirmed.'
     blocked = already_blocked
-    if not blocked:
+    if require_report and not sent:
+        return blocked, sent, report
+    if not blocked and allowed():
         try:
             blocked = bool(await client(functions.contacts.BlockRequest(peer)))
         except Exception:
@@ -150,6 +160,8 @@ class Review:
         self.rows = {BLOCKED: {}} if offline else {MATCHES: {}, BLOCKED: {}}
         self.tab = BLOCKED if offline else MATCHES
         self.list_task = self.history_task = self.action = None
+        self.auto_running = False
+        self.auto_attempted = set()
         self.deleting = self.stop_deleting = False
         self.copies = {}
         self.reports = set()
@@ -182,6 +194,8 @@ class Review:
             self.button(top, 'Sign out', a.sign_out, PAPER, MUTED).pack(side='right')
             self.mode = self.button(top, '', a.toggle, ACCENT, 'white')
             self.mode.pack(side='right', padx=p(8))
+            self.auto_mode = self.button(top, 'Auto block & report', a.toggle_auto)
+            self.auto_mode.pack(side='right')
             self.mode_changed()
         bar = tk.Frame(box, bg='white')
         bar.pack(fill='x', pady=(0, p(9)))
@@ -273,8 +287,77 @@ class Review:
 
     def mode_changed(self):
         self.mode.configure(text='Switch to Preview' if self.app.live else 'Turn on Live mode')
-        self.status.configure(text='LIVE    /    Automatic filtering on' if self.app.live else
+        self.auto_mode.configure(text='Turn off auto block & report' if self.app.auto_spam else
+                                 'Auto block & report')
+        self.status.configure(text=('LIVE    /    Auto block & report on' if self.app.auto_spam else
+                                    'LIVE    /    Automatic filtering on') if self.app.live else
                               'PREVIEW    /    Automatic filtering off', fg=GREEN if self.app.live else ACCENT)
+
+    async def receive(self, event):
+        token = self.app.auto_spam
+        live = self.app.live
+        opening = await find_opening_chat(self.client, event)
+        if opening is None or self.app.stopping:
+            return
+
+        def still_enabled():
+            return (token is not None and token is self.app.auto_spam and
+                    self.app.live and not self.app.stopping)
+
+        result = await filter_opening_chat(self.client, opening, live,
+                                           lambda: self.app.live and not self.app.stopping)
+        if self.app.stopping:
+            return
+        user = opening.user
+        self.add(user, event.date, result, content(event.message))
+        if (result == 'preview' or not still_enabled() or self.action or
+                user.id in self.auto_attempted or user.id in self.reports or
+                not any(not m.fwd_from and not m.reply_to and looks_like_spam(m.message)
+                        for m in opening.messages)):
+            return
+        self.auto_attempted.add(user.id)
+        self.auto_running = True
+        self.action = asyncio.create_task(self.auto_moderate(opening, still_enabled))
+        self.buttons()
+        await self.action
+
+    async def auto_moderate(self, opening, still_enabled):
+        user = opening.user
+        result = 'Chat kept for review.'
+        try:
+            async with asyncio.timeout(25):
+                if not still_enabled():
+                    return
+                # Skip moderation if either party has sent or edited a message since the filter ran.
+                current = await self.client.get_messages(opening.peer, limit=6)
+                before = [(m.id, m.out, m.message) for m in opening.messages]
+                if (any(not isinstance(m, types.Message) for m in current) or
+                        [(m.id, m.out, m.message) for m in current] != before):
+                    return
+                blocked, reported, result = await moderate(
+                    self.client, user, allowed=still_enabled, require_report=True)
+            if reported:
+                self.reports.add(user.id)
+            if blocked and not self.app.stopping:
+                self.rows[MATCHES].pop(user.id, None)
+                self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
+                if self.tab == MATCHES and self.list.exists(str(user.id)):
+                    self.list.delete(str(user.id))
+                    if self.active and self.active.user.id == user.id:
+                        self.reset()
+                row = Chat(user, datetime.now(timezone.utc), BLOCKED, blocked_on_telegram=True)
+                self.rows[BLOCKED][user.id] = row
+                if self.tab == BLOCKED:
+                    self.insert(row)
+        except Exception:
+            result = 'Automatic action not confirmed. Check Blocked or review the chat.'
+        finally:
+            self.action = None
+            self.auto_running = False
+            if not self.app.stopping:
+                self.buttons()
+                name = clean(user.first_name or 'New sender').strip()[:26]
+                self.note.configure(text=f'{name}   /   {result}')
 
     def write(self, text):
         self.body.configure(state='normal')

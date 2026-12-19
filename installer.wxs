@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Quiet Inbox" Manufacturer="bichuga" Version="1.5.0" Language="1033"
+  <Package Name="Quiet Inbox" Manufacturer="bichuga" Version="1.6.0" Language="1033"
            UpgradeCode="495574B8-6894-45EA-BE65-01B02075445C" Scope="perUser" InstallerVersion="500">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Quiet Inbox is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />

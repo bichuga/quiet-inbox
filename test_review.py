@@ -10,8 +10,10 @@ from unittest.mock import patch
 
 from telethon import types as t, functions as f
 from desktop import Window
+from quiet_inbox import OpeningChat
 from review import Review, BLOCKED, MATCHES, moderate, stamp
 from saved_chats import SavedChats
+from spam import looks_like_spam
 
 now = datetime(2026, 12, 18, 11, 45).astimezone()
 # Fictional senders and deliberately mangled pitches for the offline demo.
@@ -49,6 +51,7 @@ class Sample:
         self.unavailable = set()
         self.block_page_size = 50
         self.pre_delete = lambda req: None
+        self.on_report = lambda: None
 
     async def download_profile_photo(self, user, file, download_big):
         assert file is bytes
@@ -96,11 +99,67 @@ class Sample:
         self.calls.append(type(req).__name__)
         if self.refuse == self.calls[-1]:
             return False
+        if isinstance(req, f.messages.ReportSpamRequest):
+            self.on_report()
         if isinstance(req, f.contacts.UnblockRequest):
             self.blocked.discard(req.id.user_id)
         if isinstance(req, f.contacts.BlockRequest):
             self.blocked.add(req.id.user_id)
         return True
+
+async def check_auto_mode(app):
+    credential_spam = 'Reply with your Telegram verification code so I can fix your login.'
+    fee_spam = 'Remote job offer. Pay the registration fee today to get started.'
+    investment_spam = 'Guaranteed daily profit. Deposit 100 USDT to my trading pool.'
+    normal = 'Never share your Telegram verification code with anyone.'
+    assert all(looks_like_spam(text) for text in (credential_spam, fee_spam, investment_spam))
+    assert not any(looks_like_spam(text) for text in (
+        normal, 'Can we discuss the remote job?', 'Enter your verification code in Telegram.',
+        'We accept Bitcoin for an order', 'This fee is refundable'))
+
+    app.setup()
+    client = Sample()
+    view = app.review = Review(app, client)
+
+    async def deliver(index, text, different_history=False):
+        user = users[index]
+        with patch.dict(scripts, {names[index]: [text]}):
+            message = (await client.get_messages(user, 1))[0]
+            event = SimpleNamespace(message=message, date=message.date)
+            opening = OpeningChat(t.InputPeerUser(user.id, user.access_hash), user, [message])
+            if different_history:
+                scripts[names[index]].append('A reply arrived while filtering')
+            with (patch('review.find_opening_chat', return_value=opening),
+                  patch('review.filter_opening_chat', return_value='archived')):
+                await view.receive(event)
+
+    with patch('desktop.messagebox.askyesno', return_value=False):
+        view.auto_mode.invoke()
+    assert app.auto_spam is None and not app.live
+    await deliver(0, credential_spam)
+    assert not client.calls
+    with patch('desktop.messagebox.askyesno', return_value=True):
+        view.auto_mode.invoke()
+    assert app.auto_spam is not None and app.live
+    await deliver(0, credential_spam)
+    assert client.calls == ['ReportSpamRequest', 'BlockRequest']
+    assert 100 in view.rows[BLOCKED] and 100 not in view.rows[MATCHES]
+    await deliver(0, credential_spam)
+    await deliver(2, normal)
+    await deliver(3, fee_spam, different_history=True)
+    assert client.calls == ['ReportSpamRequest', 'BlockRequest']
+
+    client.eligible = False
+    await deliver(4, investment_spam)
+    assert 104 in view.rows[MATCHES] and 104 not in client.blocked
+    client.eligible = True
+    client.on_report = app.toggle_auto
+    await deliver(5, fee_spam)
+    assert app.auto_spam is None and app.live and 105 not in client.blocked
+    assert client.calls == ['ReportSpamRequest', 'BlockRequest', 'ReportSpamRequest']
+    view.cancel_reads()
+    print('OK automatic opt-in, scam patterns, changed history, unavailable reports, and stopping before block')
+
 
 async def main():
     root = tk.Tk()
@@ -350,6 +409,8 @@ async def main():
         await saved_view.list_task
     assert set(saved_view.rows[BLOCKED]) == {102}
     print('OK blocked pagination, single-button cleanup, newer messages protected, and previous conversations')
+    saved_view.cancel_reads()
+    await check_auto_mode(app)
     root.destroy()
     tmp.cleanup()
 

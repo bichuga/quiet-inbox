@@ -6,7 +6,7 @@
 
 <p align="center"><strong><a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi">Download the Windows installer</a></strong> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox.exe">Portable app</a> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest">Release notes</a></p>
 
-Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. Blocking, reporting and deleting chats require your confirmation.
+Quiet Inbox is an independent Windows app that uses the Telegram API. It starts in **Preview**. Turn on **Live** to automatically mute and archive matching new private chats from strangers. You can also opt in to **Auto block & report** for new messages that match clear scam patterns. Deleting a Telegram conversation still requires confirmation.
 
 <p align="center">
   <a href="https://github.com/bichuga/quiet-inbox/releases/download/v1.1.0/QuietInbox-Demo.mp4"><img src="docs/quiet-inbox-demo.jpg" width="900" alt="Quiet Inbox for Windows with the chat review window open. Download the 25-second demo."></a>
@@ -38,7 +38,7 @@ If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app u
 <p align="center">
   <a href="docs/chat-review.jpg"><img src="docs/chat-review.jpg" width="800" alt="Quiet Inbox showing fictional senders with profile thumbnails, the New matches and Blocked tabs, and the Report spam button."></a>
   <br>
-  <em>Live mode with sample data. Select the screenshot to see it at full size.</em>
+  <em>Live mode in 1.4.0 with sample data. Select the screenshot to see it at full size.</em>
 </p>
 
 | View | What's in it | Time shown in the list |
@@ -59,7 +59,9 @@ To clear an existing blocked chat from Telegram, select it in **Blocked** and ch
 
 - Preview shows potential matches. It makes no automatic chat changes. Manual actions in either mode affect the real Telegram account.
 - Live looks for new unread private chats with no visible prior conversation. It skips contacts, bots, verified users, Telegram support, pinned chats, drafts and uncertain cases such as large opening bursts. A legitimate stranger may match. A sender who cleared the history may look new.
-- Filtering runs after delivery. A first alert can still appear. This is a sender filter, not a content classifier. Live filtering never automatically reports, deletes, replies or marks messages read.
+- Select **Auto block & report** in Chat review to enable Live filtering and opt in to automatic moderation. Quiet Inbox checks new matches for specific English-language scam patterns, such as requests to send a login code, pay a fee to get a job or prize, or deposit crypto for guaranteed returns. Ordinary messages and uncertain matches remain available for review.
+- Automatic moderation blocks a sender after Telegram accepts the spam report. Turn off the mode to continue Live filtering alone, or switch to Preview to stop all automatic actions. Quiet Inbox opens in Preview after a restart.
+- Filtering runs after delivery. A first alert can still appear. Automatic actions leave messages available and never reply or mark them read. [Telegram's spam FAQ](https://telegram.org/faq_spam)
 - Check Archived Chats regularly. Unarchive **and** unmute a chat in Telegram to restore it. If archiving fails after a mute, the chat can remain muted. Manage blocks in Telegram > Settings > Privacy and Security > Blocked Users. A submitted report cannot be recalled by Quiet Inbox.
 
 ## Privacy and removal
