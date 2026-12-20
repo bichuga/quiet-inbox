@@ -6,7 +6,7 @@ import shutil
 import sys
 from threading import Event
 import tkinter as tk
-from tkinter import messagebox, simpledialog
+import dialogs as messagebox
 import webbrowser
 
 import pywintypes
@@ -18,7 +18,7 @@ from telethon.sessions import StringSession
 from quiet_inbox import API_TARGET, remember_api, saved_api, valid_api
 from review import Review
 from saved_chats import SavedChats
-from session_vault import forget_session, load_session, remember_session
+from session_vault import forget_session, load_mode, load_session, remember_mode, remember_session
 import updates
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +44,7 @@ class Window:
         self.review = None
         self.saved_chats = SavedChats()
         self.available_update = self.update_task = self.pending_install = None
+        self.offered_update = None
         self.update_activity = self.cancel_download = None
         self.closing = self.live = self.stopping = self.finished = False
         self.setup()
@@ -69,8 +70,9 @@ class Window:
         tk.Label(top, image=self.logo, bg=PAPER).pack(side='left')
         tk.Label(top, text='Quiet Inbox', bg=PAPER, fg=INK,
                  font=self.font(22, True)).pack(side='left', padx=self.px(9))
-        tk.Label(top, text=step, fg='#087657' if step == 'LIVE' else ACCENT,
-                 font=self.font(12, True), bg=PAPER).pack(side='right')
+        if step != 'REVIEW':
+            tk.Label(top, text=step, fg=ACCENT,
+                     font=self.font(12, True), bg=PAPER).pack(side='right')
         shell = tk.Frame(self.root, bg='white', highlightbackground='#e3e4ef', highlightthickness=1)
         shell.pack(fill='both', expand=True, padx=self.px(26))
         self.box = tk.Frame(shell, bg='white')
@@ -101,6 +103,7 @@ class Window:
         if self.closing or (self.update_task and not self.update_task.done()):
             return
         if self.available_update:
+            self.offered_update = self.available_update.tag
             self.update_task = asyncio.create_task(self.install_update(self.available_update))
         else:
             self.update_task = asyncio.create_task(self.check_update(manual=True))
@@ -115,24 +118,40 @@ class Window:
                 messagebox.showerror('Quiet Inbox update', 'Could not check GitHub. Try again in a moment.',
                                      parent=self.root)
         else:
-            if manual and not self.closing:
-                if self.available_update:
+            if not self.closing:
+                if self.available_update and manual:
+                    self.offered_update = self.available_update.tag
                     await self.install_update(self.available_update)
-                else:
+                elif self.available_update:
+                    self.root.after_idle(self.offer_update)
+                elif manual:
                     messagebox.showinfo('Quiet Inbox update', f'Version {updates.VERSION} is up to date.',
                                         parent=self.root)
         finally:
             self.update_button_state()
 
+    def offer_update(self):
+        update = self.available_update
+        if self.closing or not update or update.tag == self.offered_update:
+            return
+        if (self.root.grab_current() or self.root.state() == 'iconic'
+                or (self.update_task and not self.update_task.done())
+                or (self.task and not self.task.done() and (self.review is None or self.stopping))
+                or (self.review and self.review.action)):
+            self.root.after(5000, self.offer_update)
+            return
+        self.offered_update = update.tag
+        self.update_task = asyncio.create_task(self.install_update(update))
+
     async def install_update(self, update):
         if not updates.is_installed() or not update.digest:
             if messagebox.askyesno('Quiet Inbox update', f'{update.tag} is available. Open the GitHub release?',
-                                   parent=self.root):
+                                   parent=self.root, accept='View release', cancel='Later'):
                 webbrowser.open(f'{updates.RELEASES}/tag/{update.tag}')
             return
         if not messagebox.askyesno('Update Quiet Inbox?',
-                f'Install {update.tag} and reopen Quiet Inbox? A saved Telegram sign-in will be reused.',
-                parent=self.root):
+                f'Quiet Inbox {update.tag} is available. Install it and reopen the app?',
+                parent=self.root, accept='Update now', cancel='Later'):
             return
         self.update_button_state('Downloading update…')
         self.cancel_download = Event()
@@ -183,6 +202,7 @@ class Window:
     def setup(self):
         self.live = self.stopping = False
         self.auto_spam = None
+        self.account_id = None
         aid, ahash, can_save = self.load_api()
         saved = load_session(aid) if aid else None
         self.saved_login = (aid, ahash, saved) if saved is not None else None
@@ -190,7 +210,7 @@ class Window:
         if self.saved_chats.path.is_file():
             self.button('Blocked', self.open_blocked, False)
         if self.saved_login:
-            self.label('Your Telegram sign-in is saved for this Windows user. You’ll reconnect in Preview.')
+            self.label('Your Telegram sign-in is saved for this Windows user.')
             self.button('Reconnect to Telegram', self.resume_saved)
             self.button('Forget saved sign-in', self.forget_login, False)
             self.button('Forget saved API details', self.forget, False)
@@ -205,7 +225,6 @@ class Window:
 
         if aid:
             self.label('Your API details are saved on this PC. Use Telegram on your phone to sign in.')
-            self.label('You will start in Preview. Chats stay in your inbox until you turn on Live mode.')
             remember_box()
             self.button('Continue to QR sign-in', lambda: self.start(aid, ahash, False, remember.get()))
             self.button('Forget saved API details', self.forget, False)
@@ -221,7 +240,7 @@ class Window:
             def submit():
                 a, b = number.get().strip(), key.get().strip()
                 if not valid_api(a, b):
-                    messagebox.showwarning('Check the two values', 'The ID is a number. The hash has 32 characters, using 0-9 and a-f.')
+                    messagebox.showwarning('Check the two values', 'The ID is a number. The hash has 32 characters, using 0-9 and a-f.', parent=self.root)
                     return
                 self.start(int(a), b, can_save, can_save and remember.get())
 
@@ -267,7 +286,7 @@ class Window:
             try:
                 win32cred.CredDelete(API_TARGET, win32cred.CRED_TYPE_GENERIC)
             except pywintypes.error:
-                messagebox.showerror('Quiet Inbox', 'Check Windows Credential Manager to remove this entry.')
+                messagebox.showerror('Quiet Inbox', 'Check Windows Credential Manager to remove this entry.', parent=self.root)
             self.setup()
 
     def start(self, aid, ahash, save_api, remember, saved=None):
@@ -295,28 +314,38 @@ class Window:
         self.label('This private code refreshes automatically. Never share it.', 13, INK, True)
         self.button('Back', self.stop, False)
 
-    def toggle(self):
-        if not self.live and not messagebox.askyesno('Turn on Live mode?',
-                'Mute and archive matching new private chats across your Telegram account? Legitimate new senders can also be filtered. No messages will be deleted.'):
+    def set_mode(self, mode):
+        if mode == self.mode or self.stopping:
             return
-        self.live = not self.live
-        if not self.live:
-            self.auto_spam = None
-        self.review.mode_changed()
-
-    def toggle_auto(self):
-        if self.auto_spam is not None:
-            self.auto_spam = None
-        else:
+        if mode == 'block':
             if not messagebox.askyesno('Turn on auto block & report?',
-                    'Enable Live filtering and automatically block people who start a new private chat '
+                    'Automatically filter and block people who start a new private chat '
                     'and are outside your Telegram contacts? Quiet Inbox will also report them when Telegram '
                     'allows it. This applies even to legitimate first-time senders.',
-                    default='no', parent=self.root):
+                    parent=self.root, accept='Enable Auto-Block'):
                 return
-            self.live = True
-            self.auto_spam = object()
+        elif mode == 'filter' and not self.live:
+            if not messagebox.askyesno('Turn on Auto-Filter?',
+                    'Mute and archive matching new private chats across your Telegram account?',
+                    parent=self.root, accept='Enable Auto-Filter'):
+                return
+        try:
+            remember_mode(self.account_id, mode)
+        except pywintypes.error:
+            messagebox.showerror('Mode could not be saved',
+                                 'Windows could not save your choice. The mode has stayed as it was.',
+                                 parent=self.root)
+            return
+        self.apply_mode(mode)
         self.review.mode_changed()
+
+    @property
+    def mode(self):
+        return 'block' if self.auto_spam is not None else 'filter' if self.live else 'preview'
+
+    def apply_mode(self, mode):
+        self.live = mode != 'preview'
+        self.auto_spam = object() if mode == 'block' else None
 
     async def authenticate(self, client):
         await asyncio.wait_for(client.connect(), 25)
@@ -332,7 +361,7 @@ class Window:
                 self.page('02   /   SIGN IN', 'Two-step verification')
                 for attempt in range(3):
                     prompt = 'Incorrect password. Try again.' if attempt else 'Enter your Telegram two-step verification password.'
-                    value = simpledialog.askstring('Quiet Inbox', prompt, show='*', parent=self.root)
+                    value = messagebox.askstring('Two-step verification', prompt, show='*', parent=self.root)
                     if not value:
                         raise asyncio.CancelledError
                     try:
@@ -366,7 +395,8 @@ class Window:
             if remembered:
                 try:
                     await asyncio.wait_for(client.connect(), 25)
-                    authorized = bool(await asyncio.wait_for(client.get_me(), 15))
+                    account = await asyncio.wait_for(client.get_me(), 15)
+                    authorized = bool(account)
                 except (errors.UnauthorizedError, errors.AuthKeyDuplicatedError):
                     authorized = False
                 if not authorized:
@@ -376,6 +406,7 @@ class Window:
             else:
                 await self.authenticate(client)
                 authorized = True
+                account = await asyncio.wait_for(client.get_me(), 15)
                 if save_api and not remember_api(aid, ahash):
                     remember = False
                     messagebox.showwarning('Quiet Inbox', 'Windows could not save the API details or remember your sign-in. You can continue for now.', parent=self.root)
@@ -383,6 +414,8 @@ class Window:
                     remembered = remember_session(aid, client.session)
                     if not remembered:
                         messagebox.showwarning('Quiet Inbox', 'Windows could not save your Telegram sign-in. You can continue for now.', parent=self.root)
+            self.account_id = account.id if account else None
+            self.apply_mode(load_mode(self.account_id))
             self.review = Review(self, client)
             client.add_event_handler(receive, events.NewMessage(incoming=True))
             await client.disconnected
@@ -420,7 +453,7 @@ class Window:
                     if not await asyncio.wait_for(client.log_out(), 8):
                         raise RuntimeError
             except Exception:
-                messagebox.showwarning('Check Telegram devices', 'Sign-out unconfirmed. Open Telegram > Settings > Devices and end the Quiet Inbox session.')
+                messagebox.showwarning('Check Telegram devices', 'Sign-out unconfirmed. Open Telegram > Settings > Devices and end the Quiet Inbox session.', parent=self.root)
             finally:
                 try:
                     if client.is_connected():
@@ -481,6 +514,8 @@ async def main():
         root.destroy()
         return
     app = Window(root)
+    if '--update-failed' in sys.argv:
+        messagebox.showerror('Update could not finish', 'Quiet Inbox reopened without finishing the update. Try again from the footer.', parent=root)
     app.resume_saved()
     root.after(2000, app.scheduled_update_check)
     while not app.finished:

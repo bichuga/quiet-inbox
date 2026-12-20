@@ -5,6 +5,7 @@ import sys
 import tkinter as tk
 import uuid
 from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
 
 from telethon.crypto import AuthKey
 
@@ -23,7 +24,7 @@ class SampleClient:
         self.session = session
         self.disconnected = asyncio.get_running_loop().create_future()
         self.connect = AsyncMock()
-        self.get_me = AsyncMock(return_value=object())
+        self.get_me = AsyncMock(return_value=SimpleNamespace(id=123))
         self.log_out = AsyncMock(return_value=True)
         self.disconnect = AsyncMock()
 
@@ -63,6 +64,7 @@ async def run_case(case):
     try:
         with (patch('desktop.TelegramClient', side_effect=make_client),
               patch.object(app, 'authenticate', side_effect=fake_scan) as scan,
+              patch('desktop.load_mode', return_value='block' if case == 'resume' else 'preview') as mode,
               patch('desktop.messagebox.showerror') as error,
               patch('desktop.messagebox.showwarning') as warning):
             if case in ('first', 'one-time'):
@@ -82,7 +84,9 @@ async def run_case(case):
                 if app.review or app.task.done():
                     break
                 await asyncio.sleep(0)
-            assert app.review and not app.live
+            assert app.review and app.live == (case == 'resume')
+            assert (app.auto_spam is not None) == (case == 'resume')
+            mode.assert_called_once_with(123)
             error.assert_not_called()
             if case in ('first', 'one-time'):
                 scan.assert_awaited_once()

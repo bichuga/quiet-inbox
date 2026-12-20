@@ -15,7 +15,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = '1.7.0'
+VERSION = '1.8.0'
 RELEASES = 'https://github.com/bichuga/quiet-inbox/releases'
 LATEST = 'https://api.github.com/repos/bichuga/quiet-inbox/releases/latest'
 INSTALLER = 'QuietInbox-Setup.msi'
@@ -111,6 +111,7 @@ $ErrorActionPreference = 'Stop'
 $app = $env:QUIET_UPDATE_EXE
 $installer = $env:QUIET_UPDATE_MSI
 $log = Join-Path ([IO.Path]::GetDirectoryName($installer)) 'install.log'
+$updateFailed = $false
 try {
     $appProcess = Get-Process -Id $env:QUIET_UPDATE_PID -ErrorAction SilentlyContinue
     $launcher = Get-Process -Id $env:QUIET_UPDATE_PARENT -ErrorAction SilentlyContinue
@@ -133,8 +134,7 @@ try {
     if ($result.ExitCode -ne 0) { throw "Windows Installer returned code $($result.ExitCode)." }
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
 } catch {
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][Windows.Forms.MessageBox]::Show("Quiet Inbox could not finish updating. ${_}", 'Quiet Inbox update')
+    $updateFailed = $true
 } finally {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
     if (!(Test-Path -LiteralPath $log)) {
@@ -142,7 +142,10 @@ try {
     }
 }
 Remove-Item Env:QUIET_UPDATE_EXE,Env:QUIET_UPDATE_MSI,Env:QUIET_UPDATE_HASH,Env:QUIET_UPDATE_PID,Env:QUIET_UPDATE_PARENT
-if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app }
+if (Test-Path -LiteralPath $app) {
+    if ($updateFailed) { Start-Process -FilePath $app -ArgumentList '--update-failed' }
+    else { Start-Process -FilePath $app }
+}
 """
 
 

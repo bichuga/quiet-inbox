@@ -7,6 +7,30 @@ import winerror
 from telethon.sessions import StringSession
 
 SESSION_TARGET = 'Quiet Inbox - Telegram session'
+AUTO_TARGET = 'Quiet Inbox - Auto mode'
+
+
+def load_mode(account_id):
+    if account_id is None:
+        return 'preview'
+    try:
+        entry = win32cred.CredRead(f'{AUTO_TARGET}/{account_id}', win32cred.CRED_TYPE_GENERIC)
+        mode = entry['CredentialBlob'].decode('utf-16-le')
+        return mode if mode in ('preview', 'filter', 'block') else 'preview'
+    except (pywintypes.error, UnicodeError, KeyError):
+        return 'preview'
+
+
+def remember_mode(account_id, mode):
+    if account_id is None:
+        return
+    win32cred.CredWrite({
+        'Type': win32cred.CRED_TYPE_GENERIC,
+        'TargetName': f'{AUTO_TARGET}/{account_id}',
+        'UserName': 'Quiet Inbox',
+        'CredentialBlob': mode,
+        'Persist': win32cred.CRED_PERSIST_LOCAL_MACHINE,
+    }, 0)
 
 
 def load_session(api_id):

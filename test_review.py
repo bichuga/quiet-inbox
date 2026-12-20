@@ -132,12 +132,12 @@ async def check_auto_mode(app):
                 await view.receive(event)
 
     with patch('desktop.messagebox.askyesno', return_value=False):
-        view.auto_mode.invoke()
+        view.mode_buttons['block'].invoke()
     assert app.auto_spam is None and not app.live
     await deliver(0, 'Are you near me?')
     assert not client.calls
     with patch('desktop.messagebox.askyesno', return_value=True):
-        view.auto_mode.invoke()
+        view.mode_buttons['block'].invoke()
     assert app.auto_spam is not None and app.live
     await deliver(0, 'Are you near me?')
     assert client.calls == ['ReportSpamRequest', 'BlockRequest']
@@ -147,12 +147,15 @@ async def check_auto_mode(app):
     await deliver(3, 'Hi', reply=True)
     assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2
     assert 103 in view.rows[MATCHES] and 103 not in client.blocked
+    view.history(view.rows[MATCHES][103])
+    view.dismiss_button.invoke()
+    assert 103 not in view.rows[MATCHES] and not view.list.exists('103')
 
     client.eligible = False
     await deliver(4, 'Hello there')
     assert 104 in view.rows[BLOCKED] and 104 in client.blocked
     client.eligible = True
-    client.on_report = app.toggle_auto
+    client.on_report = lambda: app.set_mode('filter')
     await deliver(5, 'How are you?')
     assert app.auto_spam is None and app.live and 105 not in client.blocked
     assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2 + ['BlockRequest', 'ReportSpamRequest']

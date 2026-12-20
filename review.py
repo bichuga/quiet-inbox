@@ -3,7 +3,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
+import dialogs as messagebox
 import unicodedata
 
 from telethon import functions, types, utils
@@ -160,6 +161,7 @@ class Review:
         self.list_task = self.history_task = self.action = None
         self.auto_running = False
         self.auto_attempted = set()
+        self.dismissed = set()
         self.deleting = self.stop_deleting = False
         self.copies = {}
         self.reports = set()
@@ -184,16 +186,17 @@ class Review:
         box = a.box
         top = tk.Frame(box, bg='white')
         top.pack(fill='x', pady=(p(6), p(13)))
-        self.status = self.label(top, '', 14, INK, True)
-        self.status.pack(side='left')
         if self.offline:
             self.button(top, 'Back', a.close_blocked, PAPER, MUTED).pack(side='right')
         else:
             self.button(top, 'Sign out', a.sign_out, PAPER, MUTED).pack(side='right')
-            self.mode = self.button(top, '', a.toggle, ACCENT, 'white')
-            self.mode.pack(side='right', padx=p(8))
-            self.auto_mode = self.button(top, 'Auto block & report', a.toggle_auto)
-            self.auto_mode.pack(side='right')
+            switcher = tk.Frame(top, bg='#dcd8f5', padx=p(1), pady=p(1))
+            switcher.pack(side='right', padx=p(8))
+            self.mode_buttons = {}
+            for mode, label in [('preview', 'Preview'), ('filter', 'Auto-Filter'), ('block', 'Auto-Block')]:
+                button = self.button(switcher, label, lambda mode=mode: a.set_mode(mode))
+                button.pack(side='left', padx=p(1))
+                self.mode_buttons[mode] = button
             self.mode_changed()
         bar = tk.Frame(box, bg='white')
         bar.pack(fill='x', pady=(0, p(9)))
@@ -265,6 +268,7 @@ class Review:
         foot.pack(fill='x', pady=(p(14), 0))
         self.next = self.button(foot, 'Load more', self.load_more, PAPER)
         self.delete_button = self.button(foot, 'Delete from Telegram', self.confirm_delete, PAPER)
+        self.dismiss_button = self.button(foot, 'Dismiss match', self.dismiss_match, PAPER)
         self.act = self.button(foot, 'Report spam', self.confirm, RED, 'white')
         self.unblock = self.button(foot, 'Unblock', self.confirm_unblock, GREEN, 'white')
         self.older = self.button(foot, 'Older messages', self.history_more, PAPER)
@@ -284,12 +288,10 @@ class Review:
             a.root.geometry(f'+{x}+{y}')
 
     def mode_changed(self):
-        self.mode.configure(text='Switch to Preview' if self.app.live else 'Turn on Live mode')
-        self.auto_mode.configure(text='Turn off auto block & report' if self.app.auto_spam else
-                                 'Auto block & report')
-        self.status.configure(text=('LIVE    /    Auto block & report on' if self.app.auto_spam else
-                                    'LIVE    /    Automatic filtering on') if self.app.live else
-                              'PREVIEW    /    Automatic filtering off', fg=GREEN if self.app.live else ACCENT)
+        for mode, button in self.mode_buttons.items():
+            selected = mode == self.app.mode
+            button.configure(bg=ACCENT if selected else PAPER, fg='white' if selected else ACCENT,
+                             relief='sunken' if selected else 'flat')
 
     async def receive(self, event):
         token = self.app.auto_spam
@@ -314,6 +316,8 @@ class Review:
         if self.app.stopping:
             return
         user = opening.user
+        if user.id in self.dismissed:
+            return
         self.add(user, event.date, result, content(event.message))
         if result == 'preview' or not still_enabled() or user.id in self.auto_attempted:
             return
@@ -382,6 +386,7 @@ class Review:
         self.view_photo.configure(state='disabled')
         self.unblock.pack_forget()
         self.act.configure(state='disabled')
+        self.dismiss_button.configure(state='disabled')
         self.delete_button.configure(state='disabled')
         self.older.configure(state='disabled')
 
@@ -394,6 +399,10 @@ class Review:
             self.delete_button.pack(side='left', padx=self.px(6), after=self.next)
         else:
             self.delete_button.pack_forget()
+        if tab == MATCHES:
+            self.dismiss_button.pack(side='left', padx=self.px(6), after=self.next)
+        else:
+            self.dismiss_button.pack_forget()
         for key, button in self.tabs.items():
             button.configure(bg=ACCENT if key == tab else PAPER, fg='white' if key == tab else MUTED)
         self.hint.configure(text={
@@ -598,6 +607,8 @@ class Review:
 
     def buttons(self):
         row = self.active
+        self.dismiss_button.configure(state='normal' if self.tab == MATCHES and row and not self.action
+                                      else 'disabled')
         self.act.configure(state='normal' if self.can_report(row) else 'disabled')
         self.delete_button.configure(
             text='Stop after current' if self.deleting else 'Delete from Telegram',
@@ -608,6 +619,17 @@ class Review:
             self.unblock.configure(state='disabled' if self.action else 'normal')
         else:
             self.unblock.pack_forget()
+
+    def dismiss_match(self):
+        if self.tab != MATCHES or self.active is None or self.action:
+            return
+        uid = self.active.user.id
+        self.dismissed.add(uid)
+        self.rows[MATCHES].pop(uid, None)
+        self.list.delete(str(uid))
+        self.reset()
+        self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
+        self.note.configure(text='Match dismissed.')
 
     def selected_blocked(self):
         if self.offline or self.tab != BLOCKED or self.app.stopping:
