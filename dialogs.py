@@ -3,6 +3,9 @@ import tkinter as tk
 
 
 def _prompt(title, message, *, parent, accept, cancel=None, show=None, caution=False):
+    if parent.state() == 'iconic':
+        parent.deiconify()
+        parent.update_idletasks()
     window = tk.Toplevel(parent, bg='#f4f5fb')
     window.withdraw()
     window.title('Quiet Inbox')
@@ -46,7 +49,7 @@ def _prompt(title, message, *, parent, accept, cancel=None, show=None, caution=F
     y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
     window.geometry(f'+{max(0, x)}+{max(0, y)}')
     window.deiconify()
-    window.wait_visibility()
+    window.update_idletasks()
     window.grab_set()
     (entry or secondary or primary).focus_force()
     window.wait_window()

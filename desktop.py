@@ -199,7 +199,7 @@ class Window:
         entry.pack(fill='x', padx=1, pady=1, ipady=self.px(6))
         return entry
 
-    def setup(self):
+    def setup(self, problem=''):
         self.live = self.stopping = False
         self.auto_spam = None
         self.account_id = None
@@ -207,6 +207,8 @@ class Window:
         saved = load_session(aid) if aid else None
         self.saved_login = (aid, ahash, saved) if saved is not None else None
         self.page('01   /   CONNECT', 'Connect your Telegram account')
+        if problem:
+            self.label(problem, color='#b42b49', bold=True)
         if self.saved_chats.path.is_file():
             self.button('Blocked', self.open_blocked, False)
         if self.saved_login:
@@ -462,9 +464,7 @@ class Window:
                     if self.closing:
                         self.finished = True
                     else:
-                        self.setup()
-                        if problem:
-                            messagebox.showerror('Quiet Inbox', problem, parent=self.root)
+                        self.setup(problem)
 
     def sign_out(self):
         self.stop(sign_out=True)

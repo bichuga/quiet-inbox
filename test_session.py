@@ -74,7 +74,9 @@ async def run_case(case):
                 app.resume_saved()
             if case in ('offline', 'revoked'):
                 await app.task
-                error.assert_called_once()
+                error.assert_not_called()
+                messages = [w['text'] for w in app.box.winfo_children() if isinstance(w, tk.Label)]
+                assert any('no longer valid' in line or 'Could not connect' in line for line in messages)
                 scan.assert_not_awaited()
                 client.log_out.assert_not_awaited()
                 assert bool(session_vault.load_session(API_ID)) == (case == 'offline')

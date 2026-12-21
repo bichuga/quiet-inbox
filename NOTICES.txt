@@ -1,4 +1,4 @@
-Quiet Inbox 1.8.0  /  Third-party notices
+Quiet Inbox 1.8.1  /  Third-party notices
 
 Python
 
