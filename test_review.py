@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import tkinter as tk
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from telethon import types as t, functions as f
 from desktop import Window
@@ -141,7 +141,7 @@ async def check_auto_mode(app):
     assert app.auto_spam is not None and app.live
     await deliver(0, 'Are you near me?')
     assert client.calls == ['ReportSpamRequest', 'BlockRequest']
-    assert 100 in view.rows[BLOCKED] and 100 not in view.rows[MATCHES]
+    assert 100 in view.rows[BLOCKED] and view.rows[MATCHES][100].status == BLOCKED
     await deliver(0, 'Are you near me?')
     await deliver(2, 'Hello', burst=True)
     await deliver(3, 'Hi', reply=True)
@@ -159,6 +159,32 @@ async def check_auto_mode(app):
     await deliver(5, 'How are you?')
     assert app.auto_spam is None and app.live and 105 not in client.blocked
     assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2 + ['BlockRequest', 'ReportSpamRequest']
+    app.apply_mode('block')
+    now_utc = datetime.now().astimezone()
+    recent = now_utc - timedelta(days=2)
+    older = now_utc - timedelta(days=4)
+    client.blocked.add(106)
+
+    async def dialogs(**kwargs):
+        assert kwargs == {'ignore_pinned': True}
+        for index, latest in ((6, recent), (7, recent), (8, recent), (1, older)):
+            user = users[index]
+            yield SimpleNamespace(entity=user, date=latest,
+                                  input_entity=t.InputPeerUser(user.id, user.access_hash))
+
+    async def oldest(peer, limit, reverse):
+        assert limit == 1 and reverse
+        return [t.Message(1, t.PeerUser(peer.user_id),
+                          date=older if peer.user_id == 107 else recent, message='First message')]
+
+    with (patch.object(client, 'iter_dialogs', dialogs, create=True),
+          patch.object(client, 'get_messages', side_effect=oldest),
+          patch('review.inspect_opening', return_value=object()),
+          patch.object(view, 'handle_opening', new_callable=AsyncMock) as accept):
+        await view.lookback()
+        accept.assert_awaited_once()
+        assert accept.await_args.args[1].peer_id == t.PeerUser(108)
+    print('OK lookback skips blocked, old conversations and dialogs outside three days')
     view.cancel_reads()
     print('OK opt-in, plain greetings, opening bursts, outgoing replies, declined reporting and stopping before block')
 
@@ -176,11 +202,11 @@ async def main():
     client = Sample()
     app.live = True
     view = app.review = Review(app, client)
-    assert tuple(view.tabs) == (MATCHES, BLOCKED)
+    assert MATCHES == 'Matched'
     for i in reversed(range(len(users))):
         view.add(users[i], dates[i], 'archived' if i < 7 else 'preview', scripts[names[i]][0])
-    view.rows['New matches'][101].status = 'Blocked'
-    view.insert(view.rows['New matches'][101])
+    view.rows[MATCHES][101].status = 'Blocked'
+    view.insert(view.rows[MATCHES][101])
     view.list.selection_set('100')
     root.update()
     if not view.history_task:
@@ -222,7 +248,7 @@ async def main():
         await view.action
         await view.list_task
         assert client.calls == ['ReportSpamRequest', 'BlockRequest', 'DeleteHistoryRequest']
-        assert view.tab == BLOCKED and 100 not in view.rows[MATCHES]
+        assert view.rows[MATCHES][100].status == BLOCKED and view.list.exists('100')
         saved = view.rows[BLOCKED][100]
         assert saved.status == BLOCKED and saved.history_deleted
         view.history(saved)
@@ -235,7 +261,7 @@ async def main():
         assert scripts[names[0]][0].encode() not in app.saved_chats.path.read_bytes()
     client.pre_delete = lambda req: None
     print('OK cancellation, unavailable photo, duplicate click, Report spam, and earlier chat and photo')
-    view.switch(BLOCKED)
+    view.refresh()
     await view.list_task
     assert view.rows[BLOCKED][101].date == now
     view.history(view.rows[BLOCKED][100])
@@ -256,11 +282,11 @@ async def main():
         await view.list_task
         assert client.calls.count('UnblockRequest') == 2
         assert 100 not in client.blocked and 100 not in view.rows[BLOCKED] and 101 in client.blocked
-        assert 100 in view.reports and 100 not in view.rows[MATCHES]
+        assert 100 in view.reports and view.rows[MATCHES][100].status == 'Unblocked'
     client.deleted_through.pop(100)
     view.add(users[0], dates[0], 'archived', scripts[names[0]][0])
     print('OK unblock confirmation, failure, duplicate click, refresh and prior report')
-    view.history(view.rows[BLOCKED][101])
+    view.history(view.visible_row(101))
     await view.history_task
     view.view_photo.invoke()
     await view.photos.large_task
@@ -295,17 +321,16 @@ async def main():
     view.photos.toggle(view.active)
     assert view.photos.viewer is None
     view.photos.toggle(view.active)
-    view.history(view.rows['New matches'][100])
+    view.history(view.rows[MATCHES][100])
     await view.history_task
     assert view.photos.viewer is None and view.photos.large is None
-    view.switch('New matches')
-    view.history(view.rows['New matches'][108])
+    view.history(view.rows[MATCHES][108])
     await view.history_task
     assert str(view.view_photo['state']) == 'disabled'
     print('OK full photo, close and private photo fallback')
     messages = [f'Test message {i:02d}' for i in range(25)]
     with patch.dict(scripts, {names[8]: messages}):
-        view.history(view.rows['New matches'][108])
+        view.history(view.rows[MATCHES][108])
         await view.history_task
         assert view.has_more and view.before == 6
         view.older.invoke()
@@ -331,13 +356,13 @@ async def main():
     client.blocked = {101, 102, 103}
     client.block_page_size = 1
     client.unavailable = {103}
-    view.switch(BLOCKED)
+    view.refresh()
     await view.list_task
     assert set(view.rows[BLOCKED]) == {101}
     view.next.invoke()
     await view.list_task
     assert set(view.rows[BLOCKED]) == {101, 102}
-    view.history(view.rows[BLOCKED][101])
+    view.history(view.visible_row(101))
     await view.history_task
     with patch('review.messagebox.askyesno', return_value=False), patch('review.messagebox.showinfo'):
         view.act.invoke()
@@ -367,7 +392,7 @@ async def main():
     client.calls.clear()
     client.blocked.add(104)
     client.block_page_size = 50
-    view.switch(BLOCKED)
+    view.refresh()
     await view.list_task
     assert str(view.list['selectmode']) == 'extended' and view.delete_button.winfo_manager() == 'pack'
     view.list.selection_set('101')
@@ -406,7 +431,7 @@ async def main():
     app.open_blocked()
     saved_view = app.review
     await saved_view.list_task
-    assert tuple(saved_view.tabs) == (BLOCKED,)
+    assert saved_view.offline
     assert set(saved_view.rows[BLOCKED]) == {101, 102}
     row = saved_view.rows[BLOCKED][101]
     saved_view.history(row)

@@ -1,19 +1,19 @@
 """Review private chats and manage explicitly enabled spam actions."""
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import tkinter as tk
 from tkinter import ttk
 import dialogs as messagebox
 import unicodedata
 
-from telethon import functions, types, utils
-from quiet_inbox import filter_opening_chat, find_opening_chat, opening_messages, unknown
+from telethon import errors, functions, types, utils
+from quiet_inbox import filter_opening_chat, find_opening_chat, inspect_opening, opening_messages, unknown
 from photos import Photos, download, photo_key
 
 INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
 GREEN, RED = '#087657', '#b42b49'
-MATCHES, BLOCKED = 'New matches', 'Blocked'
+MATCHES, BLOCKED = 'Matched', 'Blocked'
 STATES = {'preview': 'Preview', 'archived': 'Filtered', 'partial': 'Muted', 'failed': 'Check chat'}
 
 
@@ -156,9 +156,10 @@ class Review:
         self.app, self.client = app, client
         self.px, self.font = app.px, app.font
         self.offline = offline
-        self.rows = {BLOCKED: {}} if offline else {MATCHES: {}, BLOCKED: {}}
-        self.tab = BLOCKED if offline else MATCHES
+        self.rows = {MATCHES: {}, BLOCKED: {}}
         self.list_task = self.history_task = self.action = None
+        self.lookback_task = None
+        self.processing = set()
         self.auto_running = False
         self.auto_attempted = set()
         self.dismissed = set()
@@ -182,7 +183,7 @@ class Review:
 
     def build(self):
         a, p = self.app, self.px
-        a.page('REVIEW', 'Blocked' if self.offline else 'Chat review')
+        a.page('REVIEW', MATCHES)
         box = a.box
         top = tk.Frame(box, bg='white')
         top.pack(fill='x', pady=(p(6), p(13)))
@@ -200,11 +201,6 @@ class Review:
             self.mode_changed()
         bar = tk.Frame(box, bg='white')
         bar.pack(fill='x', pady=(0, p(9)))
-        self.tabs = {}
-        for tab in self.rows:
-            b = self.button(bar, tab, lambda tab=tab: self.switch(tab))
-            b.pack(side='left', padx=(0, p(4)))
-            self.tabs[tab] = b
         self.button(bar, 'Refresh', self.refresh, 'white').pack(side='right')
         self.hint = self.label(box, '', 13)
         self.hint.pack(fill='x', pady=(0, p(10)))
@@ -278,7 +274,7 @@ class Review:
             self.older.pack(side='right', padx=p(8))
         self.note = self.label(box, '', 13)
         self.note.pack(fill='x', pady=(p(10), 0))
-        self.switch(self.tab)
+        self.refresh()
         a.root.update_idletasks()
         a.root.minsize(a.root.winfo_reqwidth(), a.root.winfo_reqheight())
         a.root.resizable(True, True)
@@ -299,9 +295,63 @@ class Review:
         opening = await find_opening_chat(self.client, event, auto=token is not None)
         if opening is None or self.app.stopping:
             return
-        if token is not None and token is not self.app.auto_spam:
-            return
+        await self.handle_opening(opening, event.message, token, live)
 
+    def start_lookback(self):
+        if self.lookback_task:
+            self.lookback_task.cancel()
+        self.lookback_task = asyncio.create_task(self.lookback())
+
+    async def lookback(self):
+        cutoff = datetime.now(timezone.utc) - timedelta(days=3)
+        token, live = self.app.auto_spam, self.app.live
+        try:
+            async for dialog in self.client.iter_dialogs(ignore_pinned=True):
+                if self.app.stopping or token is not self.app.auto_spam or live != self.app.live:
+                    return
+                if not dialog.date:
+                    continue
+                if dialog.date < cutoff:
+                    break
+                user = dialog.entity
+                peer = dialog.input_entity
+                if (not unknown(user, include_verified=token is not None)
+                        or not isinstance(peer, types.InputPeerUser)
+                        or user.id in self.dismissed or user.id in self.processing
+                        or user.id in self.auto_attempted or user.id in self.rows[BLOCKED]):
+                    continue
+                try:
+                    oldest = await self.client.get_messages(peer, limit=1, reverse=True)
+                    if not oldest or not isinstance(oldest[0], types.Message) or not oldest[0].date or oldest[0].date < cutoff:
+                        continue
+                    first = oldest[0]
+                    opening = await inspect_opening(self.client, peer, first.id, auto=token is not None)
+                    if not opening:
+                        continue
+                    full = await self.client(functions.users.GetFullUserRequest(
+                        types.InputUser(peer.user_id, peer.access_hash)))
+                    if full.full_user.id != peer.user_id or full.full_user.blocked:
+                        continue
+                    await self.handle_opening(opening, first, token, live)
+                except (errors.RPCError, OSError, TimeoutError):
+                    self.note.configure(text='Could not finish checking a recent chat.')
+        except (errors.RPCError, OSError, TimeoutError):
+            if not self.app.stopping:
+                self.note.configure(text='Could not finish the three-day lookback. Reconnect to retry.')
+
+    async def handle_opening(self, opening, first, token, live):
+        uid = opening.user.id
+        if (self.app.stopping or token is not self.app.auto_spam or live != self.app.live
+                or uid in self.processing or uid in self.dismissed
+                or uid in self.auto_attempted or uid in self.rows[BLOCKED]):
+            return
+        self.processing.add(uid)
+        try:
+            await self.process_opening(opening, first, token, live)
+        finally:
+            self.processing.discard(uid)
+
+    async def process_opening(self, opening, first, token, live):
         def still_enabled():
             return (token is not None and token is self.app.auto_spam and
                     self.app.live and not self.app.stopping)
@@ -318,7 +368,7 @@ class Review:
         user = opening.user
         if user.id in self.dismissed:
             return
-        self.add(user, event.date, result, content(event.message))
+        self.add(user, first.date, result, content(first))
         if result == 'preview' or not still_enabled() or user.id in self.auto_attempted:
             return
         if self.action:
@@ -329,7 +379,7 @@ class Review:
         self.auto_running = True
         self.action = asyncio.create_task(self.auto_moderate(opening, still_enabled))
         self.buttons()
-        await self.action
+        await asyncio.shield(self.action)
 
     async def auto_moderate(self, opening, still_enabled):
         user = opening.user
@@ -348,16 +398,8 @@ class Review:
             if reported:
                 self.reports.add(user.id)
             if blocked and not self.app.stopping:
-                self.rows[MATCHES].pop(user.id, None)
-                self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
-                if self.tab == MATCHES and self.list.exists(str(user.id)):
-                    self.list.delete(str(user.id))
-                    if self.active and self.active.user.id == user.id:
-                        self.reset()
                 row = Chat(user, datetime.now(timezone.utc), BLOCKED, blocked_on_telegram=True)
-                self.rows[BLOCKED][user.id] = row
-                if self.tab == BLOCKED:
-                    self.insert(row)
+                self.record_block(row)
         except Exception:
             result = 'Automatic action not confirmed. Check Blocked or review the chat.'
         finally:
@@ -390,45 +432,41 @@ class Review:
         self.delete_button.configure(state='disabled')
         self.older.configure(state='disabled')
 
-    def switch(self, tab, selected_block=None):
+    def visible_row(self, uid):
+        return self.rows[MATCHES].get(uid) or self.rows[BLOCKED].get(uid)
+
+    def record_block(self, row, *, append=False):
+        uid = row.user.id
+        self.rows[BLOCKED][uid] = row
+        match = self.rows[MATCHES].get(uid)
+        if match:
+            match.status, match.blocked_on_telegram = row.status, row.blocked_on_telegram
+            match.saved_id, match.has_photo = row.saved_id, row.has_photo
+            match.history_deleted = row.history_deleted
+        if uid not in self.dismissed:
+            shown = match or row
+            self.insert(shown, append=append)
+            if self.active is shown:
+                self.history(shown)
+
+    def refresh(self, selected_block=None):
         if self.list_task:
             self.list_task.cancel()
-        self.tab = tab
-        self.list.configure(selectmode='extended' if tab == BLOCKED and not self.offline else 'browse')
-        if tab == BLOCKED and not self.offline:
+        self.list.configure(selectmode='browse' if self.offline else 'extended')
+        if not self.offline:
             self.delete_button.pack(side='left', padx=self.px(6), after=self.next)
-        else:
-            self.delete_button.pack_forget()
-        if tab == MATCHES:
-            self.dismiss_button.pack(side='left', padx=self.px(6), after=self.next)
-        else:
-            self.dismiss_button.pack_forget()
-        for key, button in self.tabs.items():
-            button.configure(bg=ACCENT if key == tab else PAPER, fg='white' if key == tab else MUTED)
-        self.hint.configure(text={
-            MATCHES: 'First messages matched since sign-in.',
-            BLOCKED: ('Select a blocked sender to review their conversation.' if self.offline else
-                      'Select a sender to review. Hold Ctrl or Shift to select multiple.')
-        }[tab])
+            self.dismiss_button.pack(side='left', padx=self.px(6), after=self.delete_button)
+        self.hint.configure(text='Select a sender to review. Hold Ctrl or Shift to select multiple.')
         self.reset()
         self.photos.clear()
         self.list.delete(*self.list.get_children())
-        self.next.configure(state='disabled')
-        if tab == MATCHES:
-            for row in self.rows[tab].values():
+        for row in self.rows[MATCHES].values():
+            if row.user.id not in self.dismissed:
                 self.insert(row)
-            self.note.configure(text='Waiting for new private chats.' if not self.rows[tab] else 'Select a name to review messages.')
-        else:
-            self.rows[BLOCKED].clear()
-            self.offset = 0
-            self.copies = {}
-            self.load_more(selected_block)
-
-    def refresh(self):
-        if self.tab == MATCHES and self.active:
-            self.history(self.active)
-        else:
-            self.switch(self.tab)
+        self.rows[BLOCKED].clear()
+        self.offset = 0
+        self.copies = {}
+        self.load_more(selected_block)
 
     async def read_saved(self, row):
         try:
@@ -447,21 +485,21 @@ class Review:
             if self.active is row and not self.app.stopping:
                 self.write('Could not load this conversation.')
 
-    def insert(self, row):
+    def insert(self, row, *, append=False):
         uid = str(row.user.id)
         values = (stamp(row.date, True), row.status)
         options = dict(text='  ' + row.name, image=self.photos.icon(row), values=values)
         if self.list.exists(uid):
             self.list.item(uid, **options)
         else:
-            self.list.insert('', 0 if self.tab == MATCHES else 'end', iid=uid, **options)
+            self.list.insert('', 'end' if append else 0, iid=uid, **options)
         self.photos.schedule()
 
     def row_click(self, event):
         if len(self.list.selection()) > 1 or event.state & 5:  # Shift or Ctrl
             return
         uid = self.list.identify_row(event.y)
-        row = self.rows[self.tab].get(int(uid)) if uid else None
+        row = self.visible_row(int(uid)) if uid else None
         if row is None:
             return
         element = self.list.identify_element(event.x, event.y)
@@ -475,10 +513,8 @@ class Review:
     def add(self, user, date, status, message):
         row = Chat(user, date, STATES[status], message)
         self.rows[MATCHES][user.id] = row
-        if self.tab == MATCHES:
-            self.insert(row)
-            self.note.configure(text='New match. Select a sender to review the chat.')
-        self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
+        self.insert(row)
+        self.note.configure(text='Match found. Select a sender to review the chat.')
 
     def load_more(self, selected_block=None):
         self.next.configure(state='disabled')
@@ -515,7 +551,7 @@ class Review:
                     user = types.User(info['sender_id'], first_name=info['name'])
                     batch.append(Chat(user, datetime.fromisoformat(info['date']), BLOCKED))
 
-        if self.tab != BLOCKED or self.app.stopping:
+        if self.app.stopping:
             return
         if selected_block and all(row.user.id != selected_block.user.id for row in batch):
             batch.insert(0, selected_block)
@@ -523,10 +559,9 @@ class Review:
             if row.user.id in self.copies:
                 row.saved_id, info, row.history_deleted = self.copies[row.user.id]
                 row.has_photo = info['has_photo']
-            self.rows[BLOCKED][row.user.id] = row
-            self.insert(row)
+            self.record_block(row, append=True)
         self.next.configure(state='normal' if more else 'disabled')
-        self.note.configure(text=problem or f'{len(self.rows[BLOCKED])} blocked senders shown.')
+        self.note.configure(text=problem or f'{len(self.list.get_children())} senders shown.')
         if selected_block:
             uid = str(selected_block.user.id)
             self.list.selection_set(uid)
@@ -535,7 +570,7 @@ class Review:
     def selected(self, event=None):
         ids = self.list.selection()
         if len(ids) == 1:
-            row = self.rows[self.tab].get(int(ids[0]))
+            row = self.visible_row(int(ids[0]))
             if row and row is not self.active:
                 self.history(row)
         elif len(ids) > 1:
@@ -607,7 +642,7 @@ class Review:
 
     def buttons(self):
         row = self.active
-        self.dismiss_button.configure(state='normal' if self.tab == MATCHES and row and not self.action
+        self.dismiss_button.configure(state='normal' if row and not self.action and not self.offline
                                       else 'disabled')
         self.act.configure(state='normal' if self.can_report(row) else 'disabled')
         self.delete_button.configure(
@@ -621,18 +656,17 @@ class Review:
             self.unblock.pack_forget()
 
     def dismiss_match(self):
-        if self.tab != MATCHES or self.active is None or self.action:
+        if self.offline or self.active is None or self.action:
             return
         uid = self.active.user.id
         self.dismissed.add(uid)
         self.rows[MATCHES].pop(uid, None)
         self.list.delete(str(uid))
         self.reset()
-        self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
         self.note.configure(text='Match dismissed.')
 
     def selected_blocked(self):
-        if self.offline or self.tab != BLOCKED or self.app.stopping:
+        if self.offline or self.app.stopping:
             return []
         rows = self.rows[BLOCKED]
         return [rows[uid] for item in self.list.selection() if (uid := int(item)) in rows
@@ -663,8 +697,7 @@ class Review:
                 if self.stop_deleting or self.app.stopping:
                     break
                 checked += 1
-                if self.tab == BLOCKED:
-                    self.note.configure(text=f'Processing {checked} of {len(rows)}…')
+                self.note.configure(text=f'Processing {checked} of {len(rows)}…')
                 try:
                     peer, newest, key, has_photo = await asyncio.wait_for(
                         snapshot(self.client, self.app.saved_chats, row, cached, blocked_only=True), 90)
@@ -678,10 +711,7 @@ class Review:
                 cleared += int(deleted)
                 if current := self.rows[BLOCKED].get(row.user.id):
                     current.saved_id, current.has_photo, current.history_deleted = key, has_photo, deleted
-                    if self.tab == BLOCKED:
-                        self.insert(current)
-                        if self.active is current:
-                            self.history(current)
+                    self.record_block(current)
         finally:
             self.action = None
             self.deleting = self.stop_deleting = False
@@ -692,12 +722,11 @@ class Review:
                     result += f' Stopped with {len(rows) - checked} left to check.'
                 if cleared < checked:
                     result += ' Check Telegram for the remaining conversations.'
-                if self.tab == BLOCKED:
-                    self.note.configure(text=result)
+                self.note.configure(text=result)
                 messagebox.showinfo('Delete from Telegram', result, parent=self.app.root)
 
     def blocked_menu(self, event):
-        if self.tab != BLOCKED or self.action or self.app.stopping:
+        if self.action or self.app.stopping:
             return
         iid = self.list.identify_row(event.y)
         row = self.rows[BLOCKED].get(int(iid)) if iid else None
@@ -725,8 +754,12 @@ class Review:
             if not self.app.stopping:
                 self.note.configure(text='Could not remove the conversation.')
         else:
-            if self.tab == BLOCKED and not self.app.stopping:
-                self.switch(BLOCKED)
+            if not self.app.stopping:
+                match = self.rows[MATCHES].get(row.user.id)
+                if match:
+                    match.saved_id = None
+                    match.has_photo = False
+                self.refresh()
         finally:
             self.action = None
             if not self.app.stopping:
@@ -760,12 +793,15 @@ class Review:
         if self.app.stopping:
             return
         if not ok:
-            self.note.configure(text='Could not finish updating the Blocked list. Click Refresh to check.')
+            self.note.configure(text='Could not finish updating the sender’s status. Click Refresh to check.')
             self.buttons()
             return
         self.rows[BLOCKED].pop(uid, None)
-        if self.tab == BLOCKED:
-            self.switch(BLOCKED)
+        match = self.rows[MATCHES].get(uid)
+        if match:
+            match.status = 'Unblocked'
+            match.blocked_on_telegram = False
+        self.refresh()
         self.buttons()
         self.note.configure(text=f'Unblocked {row.name[:32]}.')
 
@@ -804,10 +840,6 @@ class Review:
             date = row.date if row.blocked_on_telegram else datetime.now(timezone.utc)
             blocked = Chat(row.user, date, BLOCKED, saved_id=key, has_photo=has_photo,
                            blocked_on_telegram=True)
-            self.rows[MATCHES].pop(uid, None)
-            self.tabs[MATCHES].configure(text=f'New matches ({len(self.rows[MATCHES])})')
-            if self.tab == MATCHES and self.list.exists(str(uid)):
-                self.list.delete(str(uid))
             try:
                 await asyncio.to_thread(self.app.saved_chats.mark_blocked, key)
                 blocked.history_deleted = await delete_saved_history(self.client, self.app.saved_chats, peer, newest, key)
@@ -816,19 +848,21 @@ class Review:
             if not blocked.history_deleted:
                 result += ' Telegram did not confirm the conversation was removed.'
         except Exception:
-            result = 'Could not confirm the result. Check the Blocked list and try again.'
+            result = 'Could not confirm the result. Refresh Matched and try again.'
         except asyncio.CancelledError:
             return
         finally:
             self.action = None
             if not self.app.stopping and result:
-                if blocked and (self.active is row or self.tab == BLOCKED):
-                    self.switch(BLOCKED, blocked)
+                if blocked:
+                    self.record_block(blocked)
                 self.note.configure(text=f'{row.name[:26]}   /   {result}')
                 self.buttons()
                 messagebox.showinfo('Telegram response', f'{row.name}\n\n{result}', parent=self.app.root)
 
     def cancel_reads(self):
+        if self.lookback_task:
+            self.lookback_task.cancel()
         self.photos.clear()
         for task in (self.history_task, self.list_task):
             if task:

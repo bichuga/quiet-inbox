@@ -123,7 +123,11 @@ async def find_opening_chat(client, event, *, auto=False):
     if not isinstance(peer, types.InputPeerUser) or peer.user_id != event.sender_id:
         return
 
-    history = await opening_messages(client, peer, event.id, allow_long=auto)
+    return await inspect_opening(client, peer, event.id, auto=auto)
+
+
+async def inspect_opening(client, peer, first_id, *, auto=False):
+    history = await opening_messages(client, peer, first_id, allow_long=auto)
     if not history:
         return
 
@@ -142,7 +146,7 @@ async def find_opening_chat(client, event, *, auto=False):
         if not auto:
             return
         # The sender can add another message between reading the chat and its dialog.
-        history = await opening_messages(client, peer, event.id, allow_long=True)
+        history = await opening_messages(client, peer, first_id, allow_long=True)
         if not history or history[0].id < d.top_message:
             return
     archived = bool(d.folder_id)

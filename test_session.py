@@ -31,6 +31,10 @@ class SampleClient:
     def is_connected(self):
         return self.connect.await_count and not self.disconnect.await_count
 
+    async def iter_dialogs(self, **_kwargs):
+        for dialog in ():
+            yield dialog
+
     def add_event_handler(self, *_args):
         pass
 

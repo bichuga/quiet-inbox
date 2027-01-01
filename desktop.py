@@ -340,6 +340,8 @@ class Window:
             return
         self.apply_mode(mode)
         self.review.mode_changed()
+        if self.task and not self.task.done():
+            self.review.start_lookback()
 
     @property
     def mode(self):
@@ -420,6 +422,7 @@ class Window:
             self.apply_mode(load_mode(self.account_id))
             self.review = Review(self, client)
             client.add_event_handler(receive, events.NewMessage(incoming=True))
+            self.review.start_lookback()
             await client.disconnected
             problem = 'Telegram disconnected. Check your internet connection and try again.'
         except asyncio.CancelledError:

@@ -87,7 +87,7 @@ class Photos:
             uid = tree.identify_row(y)
             if not uid:
                 continue
-            row = self.view.rows[self.view.tab].get(int(uid))
+            row = self.view.visible_row(int(uid))
             key = self.key(row) if row else None
             if key and key not in self.requested:
                 self.requested.add(key)
@@ -103,7 +103,7 @@ class Photos:
                     self.requested.discard(key)
                     return
                 image = await self.image(row, False)
-            if image and not self.view.app.stopping and self.view.rows[self.view.tab].get(row.user.id) is row:
+            if image and not self.view.app.stopping and self.view.visible_row(row.user.id) is row:
                 self.icons[row.user.id] = thumbnail(image, self.size, self.root)
                 self.view.list.item(uid, image=self.icons[row.user.id])
         except Exception:
