@@ -302,8 +302,12 @@ async def main():
     print('OK unblock confirmation, failure, duplicate click, refresh and prior report')
     view.select_sender(101)
     await view.history_task
-    view.view_photo.click()
+    await view.photos.preview_task
+    assert not view.photo_preview.isHidden() and view.photo_preview.source
+    assert view.panel.currentWidget() is view.body
+    view.photo_preview.leave()
     await view.photos.large_task
+    assert view.photo_preview.isHidden()
     assert view.photos.original and client.downloads[-1] == (101, True)
     assert view.panel.currentWidget() is view.photos.viewer
     view.photos.fullscreen()
@@ -341,7 +345,7 @@ async def main():
     assert view.photos.viewer is None and view.photos.original is None
     view.select_sender(108)
     await view.history_task
-    assert view.view_photo.isHidden()
+    assert view.view_photo.isHidden() and view.photo_preview.isHidden()
     print('OK full photo, close and private photo fallback')
     messages = [f'Test message {i:02d}' for i in range(25)]
     with patch.dict(scripts, {names[8]: messages}):

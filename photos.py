@@ -54,12 +54,13 @@ async def download(client, user, big):
 
 
 class PhotoCanvas(QWidget):
-    def __init__(self, photos, *, fullscreen=False):
+    def __init__(self, photos, *, fullscreen=False, preview=False):
         super().__init__()
-        self.photos, self.fullscreen = photos, fullscreen
+        self.photos, self.fullscreen, self.preview = photos, fullscreen, preview
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName('Profile photo')
-        self.setToolTip('Click to close · Double-click for full screen · Left or Right to browse')
+        self.setToolTip('Click to enlarge' if preview else
+                        'Click to close · Double-click for full screen · Left or Right to browse')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.click = QTimer(self)
         self.click.setSingleShot(True)
@@ -70,7 +71,9 @@ class PhotoCanvas(QWidget):
         self.message = ''
 
     def leave(self):
-        if self.fullscreen:
+        if self.preview:
+            self.photos.toggle(self.photos.view.active)
+        elif self.fullscreen:
             self.window().close()
         else:
             self.photos.close()
@@ -79,6 +82,8 @@ class PhotoCanvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             if self.skip_release:
                 self.skip_release = False
+            elif self.preview:
+                self.leave()
             else:
                 self.click.start(QApplication.doubleClickInterval())
 
@@ -92,7 +97,11 @@ class PhotoCanvas(QWidget):
                 self.photos.fullscreen()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
+        if self.preview and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.leave()
+        elif self.preview:
+            super().keyPressEvent(event)
+        elif event.key() == Qt.Key.Key_Escape:
             self.leave()
         elif event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self.photos.browse(1 if event.key() == Qt.Key.Key_Right else -1)
@@ -135,6 +144,7 @@ class Photos:
         self.requested = set()
         self.queue = asyncio.Semaphore(3)
         self.viewer = self.large_task = self.original = self.dialog = None
+        self.preview_task = self.preview_key = None
         self.timer = QTimer(review.app.box)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.visible)
@@ -194,6 +204,35 @@ class Photos:
             # A private, expired or invalid photo leaves the initials intact.
             return
 
+    def clear_preview(self):
+        if self.preview_task:
+            self.preview_task.cancel()
+            self.preview_task = None
+        self.preview_key = None
+        preview = self.view.photo_preview
+        preview.set_photo(None, '')
+        preview.hide()
+
+    def show_preview(self, row):
+        key = self.key(row)
+        if self.preview_key == key:
+            return
+        self.clear_preview()
+        if key:
+            self.preview_key = key
+            self.preview_task = asyncio.create_task(self.load_preview(row, key))
+
+    async def load_preview(self, row, key):
+        try:
+            image = await self.image(row, False)
+        except Exception:
+            return
+        if (image and not self.view.app.stopping and row is self.view.active
+                and self.preview_key == key):
+            preview = self.view.photo_preview
+            preview.set_photo(pixmap(image), '')
+            preview.setVisible(self.viewer is None)
+
     def toggle(self, row):
         if not row or self.view.app.stopping:
             return
@@ -206,6 +245,7 @@ class Photos:
 
     def open(self, row):
         self.viewer = self.view.photo_canvas
+        self.view.photo_preview.hide()
         self.view.panel.setCurrentWidget(self.viewer)
         self.viewer.setFocus()
         self.display(None, 'Loading photo…')
@@ -271,6 +311,7 @@ class Photos:
             self.viewer.set_photo(None, '')
             self.viewer = None
             self.view.panel.setCurrentWidget(self.view.body)
+            self.view.photo_preview.setVisible(self.view.photo_preview.source is not None)
             self.view.view_photo.setText('View photo')
         self.original = None
 

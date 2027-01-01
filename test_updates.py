@@ -48,3 +48,36 @@ for data in (payload[:-1], bytes(len(payload)), payload + b'x', payload):
         else:
             raise AssertionError('Invalid or cancelled MSI accepted')
 print('OK newer release selection, official download URL, checksum, size and cancellation')
+
+
+async def test_update_banner():
+    from desktop import Window, make_window
+
+    qt, root = make_window()
+    app = Window(root, lambda: (None, None, False))
+    assert app.update_banner.isHidden()
+    with (patch('updates.check_release', return_value=update),
+          patch('updates.is_installed', return_value=True),
+          patch('desktop.messagebox.askyesno', return_value=False) as offer):
+        await app.check_update(manual=False)
+        assert not app.update_banner.isHidden()
+        assert '2.10.0' in app.update_notice.text()
+        qt.processEvents()
+        await app.update_task
+        offer.assert_called_once()
+        assert not app.update_banner.isHidden()  # Later leaves the banner available.
+        app.page('CONNECT', 'Reconnect')
+        assert not app.update_banner.isHidden()
+        app.update_cta.click()
+        await app.update_task
+        assert offer.call_count == 2
+    with patch('updates.check_release', return_value=None):
+        await app.check_update(manual=False)
+        assert app.update_banner.isHidden()
+
+
+if __name__ == '__main__':
+    import asyncio
+
+    asyncio.run(test_update_banner())
+    print('OK automatic update banner, Later, page transition, and retry')

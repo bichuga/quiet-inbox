@@ -26,6 +26,7 @@ def apply(app):
     app.setStyleSheet("""
         QLabel[role="muted"] { color: %(muted)s; }
         QLabel[role="connected"] { color: %(green)s; font-weight: 600; }
+        QWidget#updateBanner { background: %(soft)s; border: 1px solid %(line)s; border-radius: 10px; }
         QLabel[role="problem"] { color: %(danger)s; }
         QWidget#surface { background: %(panel)s; border: 1px solid %(line)s; border-radius: 12px; }
         QPushButton { background: %(soft)s; color: %(accent)s; border: 1px solid transparent;

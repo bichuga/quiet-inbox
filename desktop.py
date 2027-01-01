@@ -60,7 +60,7 @@ class Window:
         self.review = None
         self.saved_chats = SavedChats()
         self.available_update = self.update_task = self.pending_install = None
-        self.offered_update = None
+        self.offered_update = self.announced_update = None
         self.update_activity = self.cancel_download = None
         self.closing = self.live = self.stopping = self.finished = False
         self.setup()
@@ -90,6 +90,15 @@ class Window:
             self.settings_menu.addAction('Sign out', self.sign_out)
         self.settings_menu.addSeparator()
         self.settings_menu.addAction(f'About Quiet Inbox {updates.VERSION}', self.about)
+        self.update_banner = QWidget()
+        self.update_banner.setObjectName('updateBanner')
+        banner = QHBoxLayout(self.update_banner)
+        banner.setContentsMargins(12, 6, 6, 6)
+        self.update_notice = theme.label(bold=True, wrap=True)
+        banner.addWidget(self.update_notice, 1)
+        self.update_cta = theme.button('Update…', self.update_clicked, 'primary')
+        banner.addWidget(self.update_cta)
+        outer.addWidget(self.update_banner)
         self.update_button_state(self.update_activity)
         self.box = QWidget()
         self.form = QVBoxLayout(self.box)
@@ -124,9 +133,16 @@ class Window:
 
     def update_button_state(self, busy=None):
         self.update_activity = busy
-        self.update_button.setText(busy or (f'Update available ({self.available_update.tag})'
-                                           if self.available_update else 'Check for updates'))
+        update = self.available_update
+        self.update_button.setText(busy or (f'Update available ({update.tag})' if update
+                                           else 'Check for updates'))
         self.update_button.setEnabled(not busy)
+        self.update_banner.setVisible(update is not None)
+        if update:
+            self.update_notice.setText(busy or f'Quiet Inbox {update.tag.lstrip("v")} is available')
+            can_install = updates.is_installed() and update.digest
+            self.update_cta.setText('Update…' if can_install else 'View release…')
+            self.update_cta.setEnabled(not busy)
 
     def scheduled_update_check(self):
         if not self.closing and (self.update_task is None or self.update_task.done()):
@@ -157,6 +173,11 @@ class Window:
                     self.offered_update = self.available_update.tag
                     await self.install_update(self.available_update)
                 elif self.available_update:
+                    tag = self.available_update.tag
+                    if tag != self.announced_update:
+                        self.announced_update = tag
+                        if self.root.isMinimized():
+                            QApplication.alert(self.root, 0)
                     QTimer.singleShot(0, self.root, self.offer_update)
                 elif manual:
                     messagebox.showinfo('Quiet Inbox update', f'Version {updates.VERSION} is up to date.',
@@ -168,7 +189,7 @@ class Window:
         update = self.available_update
         if self.closing or not update or update.tag == self.offered_update:
             return
-        if (QApplication.activeModalWidget() or self.root.isMinimized()
+        if (QApplication.activeModalWidget() or QApplication.activePopupWidget() or self.root.isMinimized()
                 or (self.update_task and not self.update_task.done())
                 or (self.task and not self.task.done() and (self.review is None or self.stopping))
                 or (self.review and self.review.action)):

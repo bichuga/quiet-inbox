@@ -29,7 +29,7 @@ The installer and portable app are unsigned. Windows may display an unknown-publ
 
 ## Updates
 
-Quiet Inbox checks this repository's latest stable release after startup and once a day while open. When a new release is available, Quiet Inbox offers **Update now** or **Later**. Choose **Check for updates** in Settings to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens and reconnects if there is a saved sign-in. The portable app opens the release page so you can download the new ZIP.
+Quiet Inbox checks this repository's latest stable release after startup and once a day while open. When a new release is available, a banner appears below the header and stays visible if you choose **Later**. If Quiet Inbox is minimized when it finds an update, it flags the taskbar button. Choose **Check for updates** in Settings to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens and reconnects if there is a saved sign-in. The portable app opens the release page so you can download the new ZIP.
 
 If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app updates.
 
@@ -43,7 +43,7 @@ If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app u
 
 **Matched** shows recent matches and blocked senders in one list, newest first, with message previews and status badges. Search loaded names and message text or filter by status. **Load more** fetches additional senders when available. **Dismiss match** in the sender’s menu removes a match from the list without changing Telegram.
 
-Select a row to read the chat in local time, oldest first. **Older messages** adds earlier messages at the top. Click a sender’s thumbnail to show their profile photo. Click the thumbnail or the enlarged photo again, or click the sender name, to return to the chat. Drag the divider to give the photo more room. Double-click the enlarged photo for full screen, use the left and right arrow keys to browse available photos, and press Esc to close it.
+Select a row to read the chat in local time, oldest first. **Older messages** adds earlier messages at the top. An available profile photo appears above the selected sender’s messages. Click it or the sender’s thumbnail to enlarge it. Click the thumbnail or the enlarged photo again, or click the sender name, to return to the chat. Drag the divider to give the photo more room. Double-click the enlarged photo for full screen, use the left and right arrow keys to browse available photos, and press Esc to close it.
 
 **Report spam** asks you to confirm the sender, then requests a spam report and a block. Once the block succeeds, Quiet Inbox removes your copy of the Telegram conversation. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). The block is still attempted if reporting is unavailable.
 

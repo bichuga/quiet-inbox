@@ -272,6 +272,10 @@ class Review:
         self.info = theme.label(role='muted')
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         detail.addWidget(self.info)
+        self.photo_preview = PhotoCanvas(self.photos, preview=True)
+        self.photo_preview.setFixedHeight(152)
+        self.photo_preview.hide()
+        detail.addWidget(self.photo_preview)
 
         self.panel = QStackedWidget()
         self.body = QTextEdit(readOnly=True)
@@ -481,6 +485,7 @@ class Review:
     def reset(self):
         self.has_more = False
         self.photos.close()
+        self.photos.clear_preview()
         if self.history_task:
             self.history_task.cancel()
         self.active = None
@@ -506,6 +511,7 @@ class Review:
             self.insert(shown, update_filter=not append)
             if self.active is shown:
                 self.update_detail(shown)
+                self.photos.show_preview(shown)
                 self.buttons()
 
     def refresh(self, selected_block=None):
@@ -701,6 +707,7 @@ class Review:
         self.reset()
         self.active = row
         self.update_detail(row)
+        self.photos.show_preview(row)
         self.write(row.snippet or 'Loading messages…')
         self.before = 0
         self.buttons()
@@ -980,6 +987,7 @@ class Review:
         if self.lookback_task:
             self.lookback_task.cancel()
         self.photos.clear()
+        self.photos.clear_preview()
         for task in (self.history_task, self.list_task):
             if task:
                 task.cancel()
