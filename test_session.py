@@ -2,14 +2,14 @@
 import asyncio
 import subprocess
 import sys
-import tkinter as tk
+from PySide6.QtWidgets import QLabel
 import uuid
 from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
 from telethon.crypto import AuthKey
 
-from desktop import Window
+from desktop import Window, make_window
 import session_vault
 
 
@@ -49,8 +49,7 @@ async def fake_scan(client):
 
 
 async def run_case(case):
-    root = tk.Tk()
-    root.withdraw()
+    qt, root = make_window()
     app = Window(root, lambda: (API_ID, API_HASH, False))
     client = None
 
@@ -79,7 +78,7 @@ async def run_case(case):
             if case in ('offline', 'revoked'):
                 await app.task
                 error.assert_not_called()
-                messages = [w['text'] for w in app.box.winfo_children() if isinstance(w, tk.Label)]
+                messages = [w.text() for w in app.box.findChildren(QLabel)]
                 assert any('no longer valid' in line or 'Could not connect' in line for line in messages)
                 scan.assert_not_awaited()
                 client.log_out.assert_not_awaited()
@@ -119,7 +118,7 @@ async def run_case(case):
         if app.task and not app.task.done():
             app.task.cancel()
             await asyncio.gather(app.task, return_exceptions=True)
-        root.destroy()
+        root.hide()
 
 
 if __name__ == '__main__':

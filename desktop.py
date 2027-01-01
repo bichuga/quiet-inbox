@@ -1,16 +1,21 @@
 """Windows desktop entry point for Quiet Inbox."""
 import asyncio
-import ctypes
 from pathlib import Path
 import shutil
 import sys
 from threading import Event
-import tkinter as tk
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtGui import QFont, QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLineEdit,
+                               QMainWindow, QMenu, QScrollArea, QVBoxLayout, QWidget)
+
+import theme
 import dialogs as messagebox
 import webbrowser
 
 import pywintypes
 import qrcode
+from photos import pixmap
 import win32cred
 from telethon import TelegramClient, errors, events
 from telethon.sessions import StringSession
@@ -22,22 +27,33 @@ from session_vault import forget_session, load_mode, load_session, remember_mode
 import updates
 
 HERE = Path(__file__).resolve().parent
-INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
+class MainWindow(QMainWindow):
+    def closeEvent(self, event):
+        event.ignore()
+        self.controller.close()
+
+
+def make_window():
+    app = QApplication.instance() or QApplication([])
+    app.setStyle('Fusion')
+    app.setFont(QFont('Segoe UI', 10))
+    theme.apply(app)
+    app.styleHints().colorSchemeChanged.connect(lambda: theme.apply(app))
+    return app, MainWindow()
 
 
 class Window:
     def __init__(self, root, load_api=saved_api):
         self.root = root
+        self.qt = QApplication.instance()
         self.load_api = load_api
-        root.title('Quiet Inbox')
-        root.iconbitmap(str(HERE / 'quiet.ico'))
-        root.configure(bg=PAPER)
-        root.resizable(False, False)
-        root.protocol('WM_DELETE_WINDOW', self.close)
-        self.scale = min(1.8, root.winfo_fpixels('1i') / 96,
-                         (root.winfo_screenheight() - 135) / 790,
-                         (root.winfo_screenwidth() - 48) / 991)
-        self.logo = tk.PhotoImage(file=str(HERE / 'mark.png')).subsample(2)
+        root.controller = self
+        root.setWindowTitle('Quiet Inbox')
+        root.setWindowIcon(QIcon(str(HERE / 'quiet.ico')))
+        root.resize(560, 680)
+        self.logo = QPixmap(str(HERE / 'mark.png')).scaled(
+            34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
         self.task = None
         self.saved_login = None
         self.signing_out = False
@@ -49,55 +65,73 @@ class Window:
         self.closing = self.live = self.stopping = self.finished = False
         self.setup()
 
-    def px(self, n):
-        return max(1, round(n * self.scale))
-
-    def font(self, size, bold=False):
-        return ('Segoe UI', -self.px(size), 'bold' if bold else 'normal')
-
     def page(self, step, title):
-        if step != 'REVIEW' and self.root.resizable()[0]:
-            if self.root.state() == 'zoomed':
-                self.root.state('normal')
-            self.root.minsize(1, 1)
-            self.root.geometry('')
-            self.root.resizable(False, False)
-        for widget in self.root.winfo_children():
-            widget.destroy()
-        self.root.unbind('<Return>')
-        top = tk.Frame(self.root, bg=PAPER)
-        top.pack(fill='x', padx=self.px(32), pady=self.px(18))
-        tk.Label(top, image=self.logo, bg=PAPER).pack(side='left')
-        tk.Label(top, text='Quiet Inbox', bg=PAPER, fg=INK,
-                 font=self.font(22, True)).pack(side='left', padx=self.px(9))
-        if step != 'REVIEW':
-            tk.Label(top, text=step, fg=ACCENT,
-                     font=self.font(12, True), bg=PAPER).pack(side='right')
-        shell = tk.Frame(self.root, bg='white', highlightbackground='#e3e4ef', highlightthickness=1)
-        shell.pack(fill='both', expand=True, padx=self.px(26))
-        self.box = tk.Frame(shell, bg='white')
-        self.box.pack(fill='both', expand=True, padx=self.px(26), pady=self.px(21))
-        tk.Frame(self.box, width=self.px(438), height=1, bg='white').pack()
-        self.label(title, 24, INK, True, 0)
-        footer = tk.Frame(self.root, bg=PAPER)
-        footer.pack(fill='x', padx=self.px(27), pady=self.px(9))
-        tk.Label(footer, text=f'Independent Telegram client   /   Windows   /   v{updates.VERSION}',
-                 font=self.font(12), fg=MUTED, bg=PAPER).pack(side='left')
-        self.update_button = tk.Button(footer, command=self.update_clicked, font=self.font(12, True),
-                                       fg=ACCENT, bg=PAPER, bd=0, cursor='hand2')
-        self.update_button.pack(side='right')
+        previous = self.root.takeCentralWidget()
+        if previous:
+            previous.hide()
+            previous.deleteLater()
+        page = QWidget()
+        self.root.setCentralWidget(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(16, 12, 16, 10)
+        outer.setSpacing(12)
+        self.header = QHBoxLayout()
+        outer.addLayout(self.header)
+        logo = theme.label()
+        logo.setPixmap(self.logo)
+        self.header.addWidget(logo)
+        self.header.addWidget(theme.label('Quiet Inbox', 16, bold=True))
+        self.header.addStretch()
+        self.settings = theme.button('⚙', self.show_settings, 'icon', 'Settings')
+        self.header.addWidget(self.settings)
+        self.settings_menu = QMenu(self.settings)
+        self.update_button = self.settings_menu.addAction('Check for updates', self.update_clicked)
+        if step == 'REVIEW':
+            self.settings_menu.addAction('Sign out', self.sign_out)
+        self.settings_menu.addSeparator()
+        self.settings_menu.addAction(f'About Quiet Inbox {updates.VERSION}', self.about)
         self.update_button_state(self.update_activity)
+        self.box = QWidget()
+        self.form = QVBoxLayout(self.box)
+        if step in ('REVIEW', 'OFFLINE'):
+            old_minimum = self.root.minimumWidth()
+            self.root.setMinimumSize(690, 460)
+            if old_minimum <= 460 and not self.root.isMaximized():
+                self.root.resize(1030, 690)
+            self.form.setContentsMargins(0, 0, 0, 0)
+            outer.addWidget(self.box, 1)
+        else:
+            self.root.setMinimumSize(460, 385)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            self.box.setObjectName('surface')
+            self.form.setContentsMargins(24, 20, 24, 20)
+            self.form.setAlignment(Qt.AlignmentFlag.AlignTop)
+            scroll.setWidget(self.box)
+            outer.addWidget(scroll, 1)
+            self.form.addWidget(theme.label(title, 19, bold=True, wrap=True))
+
+    def about(self):
+        notices = Path(sys.executable).parent / 'NOTICES.txt' if getattr(sys, 'frozen', False) else HERE / 'NOTICES.txt'
+        if messagebox.askyesno(f'Quiet Inbox {updates.VERSION}',
+                'Independent Telegram client for Windows. Uses Qt and PySide6 under the GNU LGPL v3.',
+                parent=self.root, accept='View notices', cancel='Close'):
+            webbrowser.open(notices.as_uri())
+
+    def show_settings(self):
+        self.settings_menu.popup(self.settings.mapToGlobal(self.settings.rect().bottomLeft()))
 
     def update_button_state(self, busy=None):
         self.update_activity = busy
-        self.update_button.configure(
-            text=busy or (f'Update available ({self.available_update.tag})' if self.available_update else
-                          'Check for updates'), state='disabled' if busy else 'normal')
+        self.update_button.setText(busy or (f'Update available ({self.available_update.tag})'
+                                           if self.available_update else 'Check for updates'))
+        self.update_button.setEnabled(not busy)
 
     def scheduled_update_check(self):
         if not self.closing and (self.update_task is None or self.update_task.done()):
             self.update_task = asyncio.create_task(self.check_update(manual=False))
-        self.root.after(24 * 60 * 60 * 1000, self.scheduled_update_check)
+        QTimer.singleShot(24 * 60 * 60 * 1000, self.root, self.scheduled_update_check)
 
     def update_clicked(self):
         if self.closing or (self.update_task and not self.update_task.done()):
@@ -123,7 +157,7 @@ class Window:
                     self.offered_update = self.available_update.tag
                     await self.install_update(self.available_update)
                 elif self.available_update:
-                    self.root.after_idle(self.offer_update)
+                    QTimer.singleShot(0, self.root, self.offer_update)
                 elif manual:
                     messagebox.showinfo('Quiet Inbox update', f'Version {updates.VERSION} is up to date.',
                                         parent=self.root)
@@ -134,11 +168,11 @@ class Window:
         update = self.available_update
         if self.closing or not update or update.tag == self.offered_update:
             return
-        if (self.root.grab_current() or self.root.state() == 'iconic'
+        if (QApplication.activeModalWidget() or self.root.isMinimized()
                 or (self.update_task and not self.update_task.done())
                 or (self.task and not self.task.done() and (self.review is None or self.stopping))
                 or (self.review and self.review.action)):
-            self.root.after(5000, self.offer_update)
+            QTimer.singleShot(5000, self.root, self.offer_update)
             return
         self.offered_update = update.tag
         self.update_task = asyncio.create_task(self.install_update(update))
@@ -177,26 +211,22 @@ class Window:
                 shutil.rmtree(package.parent, ignore_errors=True)
             self.update_button_state()
 
-    def label(self, text, size=15, color=MUTED, bold=False, gap=8):
-        item = tk.Label(self.box, text=text, font=self.font(size, bold), fg=color,
-                        bg='white', justify='left', anchor='w', wraplength=self.px(432))
-        item.pack(fill='x', pady=(self.px(gap), 0))
+    def label(self, text, size=10, role='muted', bold=False):
+        item = theme.label(text, size, bold=bold, role=role, wrap=True)
+        self.form.addWidget(item)
         return item
 
     def button(self, title, action, primary=True):
-        bg, fg = (ACCENT, 'white') if primary else ('#eceafb', ACCENT)
-        item = tk.Button(self.box, text=title, command=action, font=self.font(15, True),
-                         fg=fg, bg=bg, activebackground='#4134a5', activeforeground='white',
-                         bd=0, cursor='hand2', pady=self.px(9), relief='flat')
-        item.pack(fill='x', pady=(self.px(12), 0))
+        self.form.addWidget(theme.button(title, action, 'primary' if primary else None))
 
     def field(self, title):
-        self.label(title, 14, INK, True, 11)
-        wrap = tk.Frame(self.box, bg='#c6c9de')
-        wrap.pack(fill='x', pady=(self.px(4), 0))
-        entry = tk.Entry(wrap, font=self.font(16), fg=INK, bg='#fafaff',
-                         show='*' if title.endswith('hash') else '', relief='flat')
-        entry.pack(fill='x', padx=1, pady=1, ipady=self.px(6))
+        caption = self.label(title, bold=True)
+        entry = QLineEdit()
+        entry.setAccessibleName(title)
+        caption.setBuddy(entry)
+        if title.endswith('hash'):
+            entry.setEchoMode(QLineEdit.EchoMode.Password)
+        self.form.addWidget(entry)
         return entry
 
     def setup(self, problem=''):
@@ -208,9 +238,9 @@ class Window:
         self.saved_login = (aid, ahash, saved) if saved is not None else None
         self.page('01   /   CONNECT', 'Connect your Telegram account')
         if problem:
-            self.label(problem, color='#b42b49', bold=True)
+            self.label(problem, role='problem', bold=True)
         if self.saved_chats.path.is_file():
-            self.button('Blocked', self.open_blocked, False)
+            self.button('Matched', self.open_blocked, False)
         if self.saved_login:
             self.label('Your Telegram sign-in is saved for this Windows user.')
             self.button('Reconnect to Telegram', self.resume_saved)
@@ -218,47 +248,47 @@ class Window:
             self.button('Forget saved API details', self.forget, False)
             return
 
-        remember = tk.BooleanVar(self.root, value=True)
+        remember = QCheckBox('Keep me signed in on this PC')
+        remember.setChecked(True)
 
         def remember_box():
-            tk.Checkbutton(self.box, text='Keep me signed in on this PC', variable=remember,
-                           font=self.font(14), bg='white', fg=INK, activebackground='white',
-                           anchor='w').pack(fill='x', pady=(self.px(8), 0))
+            self.form.addWidget(remember)
 
         if aid:
             self.label('Your API details are saved on this PC. Use Telegram on your phone to sign in.')
             remember_box()
-            self.button('Continue to QR sign-in', lambda: self.start(aid, ahash, False, remember.get()))
+            self.button('Continue to QR sign-in', lambda: self.start(aid, ahash, False, remember.isChecked()))
             self.button('Forget saved API details', self.forget, False)
         else:
             self.label('Get two details from Telegram once. Use your own account and keep both values private.')
             self.button('Open my.telegram.org', lambda: webbrowser.open('https://my.telegram.org/'), False)
-            self.label('1. Sign in and choose API development tools.\n2. If prompted, create an app with a title, a unique short name and Desktop as the platform.\n3. Copy the two values into these fields.', 14)
+            self.label('1. Sign in and choose API development tools.\n2. If prompted, create an app with a title, a unique short name and Desktop as the platform.\n3. Copy the two values into these fields.', 10)
             number = self.field('App api_id')
             key = self.field('App api_hash')
             self.label('Windows Credential Manager will save these after sign-in.' if can_save else
-                       'Saved details unavailable. Enter them for this session only.', 13)
+                       'Saved details unavailable. Enter them for this session only.', 9)
 
             def submit():
-                a, b = number.get().strip(), key.get().strip()
+                a, b = number.text().strip(), key.text().strip()
                 if not valid_api(a, b):
                     messagebox.showwarning('Check the two values', 'The ID is a number. The hash has 32 characters, using 0-9 and a-f.', parent=self.root)
                     return
-                self.start(int(a), b, can_save, can_save and remember.get())
+                self.start(int(a), b, can_save, can_save and remember.isChecked())
 
             if can_save:
                 remember_box()
             self.button('Continue to QR sign-in', submit)
-            self.root.bind('<Return>', lambda e: submit())
-            number.focus_set()
-        self.label('This app uses the Telegram API with full account access. Remembered sign-ins stay in Windows Credential Manager.', 13)
+            number.returnPressed.connect(submit)
+            key.returnPressed.connect(submit)
+            number.setFocus()
+        self.label('This app uses the Telegram API with full account access. Remembered sign-ins stay in Windows Credential Manager.', 9)
 
     def open_blocked(self):
         self.review = Review(self, None, offline=True)
 
     def close_blocked(self):
         if self.review.action:
-            self.review.note.configure(text='Please wait for the current action to finish.')
+            self.review.note.setText('Please wait for the current action to finish.')
             return
         self.review.cancel_reads()
         self.review = None
@@ -304,16 +334,13 @@ class Window:
         self.label('On your phone, open Telegram and go to Settings > Devices > Link Desktop Device. Scan this code and approve the login.')
         qr = qrcode.QRCode(border=4)
         qr.add_data(url)
-        matrix = qr.get_matrix()
-        unit = max(3, self.px(244) // len(matrix))
-        size = unit * len(matrix)
-        canvas = tk.Canvas(self.box, width=size, height=size, bg='white', highlightthickness=0)
-        canvas.pack(pady=self.px(7))
-        for y, row in enumerate(matrix):
-            for x, dark in enumerate(row):
-                if dark:
-                    canvas.create_rectangle(x*unit, y*unit, (x+1)*unit, (y+1)*unit, fill=INK, outline='')
-        self.label('This private code refreshes automatically. Never share it.', 13, INK, True)
+        image = qr.make_image(fill_color='black', back_color='white').get_image().convert('RGB')
+        qr_view = theme.label()
+        qr_view.setPixmap(pixmap(image).scaled(
+            245, 245, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
+        qr_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.form.addWidget(qr_view)
+        self.label('This private code refreshes automatically. Never share it.', 10, bold=True)
         self.button('Back', self.stop, False)
 
     def set_mode(self, mode):
@@ -393,7 +420,7 @@ class Window:
                 await self.review.receive(event)
             except Exception:
                 if not self.stopping:
-                    self.review.note.configure(text='Could not finish checking a chat. Review your inbox in Telegram.')
+                    self.review.note.setText('Could not finish checking a chat. Review your inbox in Telegram.')
 
         try:
             if remembered:
@@ -475,7 +502,7 @@ class Window:
     def stop(self, sign_out=False):
         if self.review and self.review.action and not self.review.auto_running:
             self.closing = False
-            self.review.note.configure(text='Please wait for Telegram to finish the current action before signing out.')
+            self.review.note.setText('Please wait for Telegram to finish the current action before signing out.')
             return
         if not self.stopping and self.task and not self.task.done():
             self.signing_out = sign_out
@@ -487,7 +514,7 @@ class Window:
     def close(self):
         if self.review and self.review.offline:
             if self.review.action:
-                self.review.note.configure(text='Please wait for the current action to finish.')
+                self.review.note.setText('Please wait for the current action to finish.')
                 return
             self.review.cancel_reads()
             self.review = None
@@ -499,33 +526,34 @@ class Window:
 
 
 async def main():
-    ctypes.windll.user32.SetProcessDPIAware()
-    root = tk.Tk()
+    qt, root = make_window()
     if '--self-test' in sys.argv:
-        # Exercise the packaged dependencies without accessing user data or the network.
-        root.withdraw()
+        # Exercise packaged Qt and sign-in widgets without connecting to Telegram.
         app = Window(root, lambda: (None, None, True))
-        root.update_idletasks()
-        assert app.box.winfo_reqwidth() > 0
         app.scan('https://example.org')
         app.review = Review(app, None)
         from telethon import types
-        app.review.add(types.User(100, first_name='Offline'), None, 'preview', '')
-        app.live = True
-        app.review.mode_changed()
-        root.update_idletasks()
-        root.destroy()
+        app.review.add(types.User(100, first_name='Offline'), None, 'preview', 'A sample')
+        root.show()
+        qt.processEvents()
+        assert app.review.list.count() == 1
+        app.review.cancel_reads()
+        root.hide()
         return
     app = Window(root)
+    root.show()
     if '--update-failed' in sys.argv:
-        messagebox.showerror('Update could not finish', 'Quiet Inbox reopened without finishing the update. Try again from the footer.', parent=root)
+        messagebox.showerror('Update could not finish',
+                             'Quiet Inbox reopened without finishing the update. Try again from Settings.',
+                             parent=root)
     app.resume_saved()
-    root.after(2000, app.scheduled_update_check)
+    QTimer.singleShot(2000, root, app.scheduled_update_check)
     while not app.finished:
-        root.update()
-        await asyncio.sleep(0.02)
+        qt.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        await asyncio.sleep(0.015)
     if app.cancel_download:
-        root.withdraw()
+        root.hide()
         app.cancel_download.set()
         await app.update_task
     if app.pending_install:
@@ -535,8 +563,7 @@ async def main():
             shutil.rmtree(app.pending_install[0].parent, ignore_errors=True)
             messagebox.showerror('Quiet Inbox update', 'Could not start Windows Installer. Open Quiet Inbox to retry.',
                                  parent=root)
-    root.destroy()
-
+    root.hide()
 
 if __name__ == '__main__':
     asyncio.run(main())

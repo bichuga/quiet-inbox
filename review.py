@@ -2,17 +2,21 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import tkinter as tk
-from tkinter import ttk
+from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtGui import QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QLineEdit,
+                               QListWidgetItem, QMenu, QSplitter, QStackedWidget, QTextEdit,
+                               QVBoxLayout, QWidget)
+
+from matched_list import ConversationDelegate, ConversationList, local_time
+import theme
 import dialogs as messagebox
 import unicodedata
 
 from telethon import errors, functions, types, utils
 from quiet_inbox import filter_opening_chat, find_opening_chat, inspect_opening, opening_messages, unknown
-from photos import Photos, download, photo_key
+from photos import PhotoCanvas, Photos, download, photo_key
 
-INK, MUTED, PAPER, ACCENT = '#171833', '#535773', '#f4f5fb', '#5142bc'
-GREEN, RED = '#087657', '#b42b49'
 MATCHES, BLOCKED = 'Matched', 'Blocked'
 STATES = {'preview': 'Preview', 'archived': 'Filtered', 'partial': 'Muted', 'failed': 'Check chat'}
 
@@ -49,6 +53,7 @@ class Chat:
     has_photo: bool = False
     blocked_on_telegram: bool = False
     history_deleted: bool = False
+    search_text: str = ''
 
     @property
     def name(self):
@@ -154,7 +159,6 @@ async def delete_saved_history(client, store, peer, newest_id, key):
 class Review:
     def __init__(self, app, client, offline=False):
         self.app, self.client = app, client
-        self.px, self.font = app.px, app.font
         self.offline = offline
         self.rows = {MATCHES: {}, BLOCKED: {}}
         self.list_task = self.history_task = self.action = None
@@ -168,126 +172,173 @@ class Review:
         self.reports = set()
         self.offset = 0
         self.active = None
-        self.photos = Photos(self)
         self.build()
 
-    def button(self, parent, text, command, bg='#eceafb', fg=ACCENT):
-        return tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
-                         activebackground='#dedbf6', activeforeground=INK,
-                         font=self.font(14, True), padx=self.px(13), pady=self.px(8),
-                         relief='flat', bd=0, cursor='hand2')
-
-    def label(self, parent, text, size=14, color=MUTED, bold=False):
-        return tk.Label(parent, text=text, bg='white', fg=color, anchor='w',
-                        font=self.font(size, bold))
-
     def build(self):
-        a, p = self.app, self.px
-        a.page('REVIEW', MATCHES)
-        box = a.box
-        top = tk.Frame(box, bg='white')
-        top.pack(fill='x', pady=(p(6), p(13)))
+        a = self.app
+        a.page('OFFLINE' if self.offline else 'REVIEW', MATCHES)
+        self.photos = Photos(self)
+        self.mode_buttons = {}
         if self.offline:
-            self.button(top, 'Back', a.close_blocked, PAPER, MUTED).pack(side='right')
+            a.header.insertWidget(a.header.count()-1, theme.button('Back to sign-in', a.close_blocked))
         else:
-            self.button(top, 'Sign out', a.sign_out, PAPER, MUTED).pack(side='right')
-            switcher = tk.Frame(top, bg='#dcd8f5', padx=p(1), pady=p(1))
-            switcher.pack(side='right', padx=p(8))
-            self.mode_buttons = {}
-            for mode, label in [('preview', 'Preview'), ('filter', 'Auto-Filter'), ('block', 'Auto-Block')]:
-                button = self.button(switcher, label, lambda mode=mode: a.set_mode(mode))
-                button.pack(side='left', padx=p(1))
-                self.mode_buttons[mode] = button
+            a.header.insertWidget(2, theme.label('● Connected', role='connected'))
+            self.mode_group = QButtonGroup(a.box)
+            for mode, title in [('preview', 'Preview'), ('filter', 'Auto-Filter'), ('block', 'Auto-Block')]:
+                tips = {'preview': 'Show matches without taking action',
+                        'filter': 'Mute and archive matching chats',
+                        'block': 'Block new non-contact senders and report when Telegram allows it'}
+                toggle = theme.button(title, lambda _checked=False, mode=mode: self.choose_mode(mode),
+                                      'mode', tips[mode])
+                toggle.setCheckable(True)
+                self.mode_group.addButton(toggle)
+                a.header.insertWidget(a.header.count()-1, toggle)
+                self.mode_buttons[mode] = toggle
             self.mode_changed()
-        bar = tk.Frame(box, bg='white')
-        bar.pack(fill='x', pady=(0, p(9)))
-        self.button(bar, 'Refresh', self.refresh, 'white').pack(side='right')
-        self.hint = self.label(box, '', 13)
-        self.hint.pack(fill='x', pady=(0, p(10)))
-        middle = tk.Frame(box, bg='white')
-        middle.pack(fill='both', expand=True)
-        height = max(p(312), min(p(445), a.root.winfo_screenheight()-p(490)-105))
-        left = tk.Frame(middle, bg='white', width=p(437), height=height)
-        left.pack(side='left', fill='y')
-        left.pack_propagate(False)
-        style = ttk.Style()
-        style.theme_use('clam')
-        style.configure('Review.Treeview', rowheight=p(44), font=self.font(14), foreground=INK,
-                        background='white', borderwidth=0, fieldbackground='white')
-        style.layout('Review.Treeview.Item', [('Treeitem.padding', {'sticky': 'nswe', 'children': [
-            ('Treeitem.image', {'side': 'left', 'sticky': ''}),
-            ('Treeitem.text', {'side': 'left', 'sticky': 'nswe'})]})])
-        style.configure('Review.Treeview.Heading', font=self.font(12, True), background=PAPER,
-                        foreground=MUTED, relief='flat', padding=p(7))
-        style.map('Review.Treeview', background=[('selected', '#e5e3fb')],
-                  foreground=[('selected', ACCENT)])
-        self.list = ttk.Treeview(left, columns=('date','state'), show='tree headings',
-                                 style='Review.Treeview', selectmode='browse')
-        self.blocked_actions = tk.Menu(self.list, tearoff=False)
-        for column, title, width in [('#0','Sender',202), ('date','Local time',118), ('state','Status',90)]:
-            self.list.column(column, width=p(width), minwidth=p(50), anchor='w')
-            self.list.heading(column, text=title, anchor='w')
-        scroll = ttk.Scrollbar(left, command=self.list.yview)
-        def scrolled(first, last):
-            scroll.set(first, last)
-            self.photos.schedule()
-        self.list.configure(yscrollcommand=scrolled)
-        scroll.pack(side='right', fill='y')
-        self.list.pack(fill='both', expand=True)
-        self.list.bind('<<TreeviewSelect>>', self.selected)
-        self.list.bind('<ButtonRelease-1>', self.row_click)
-        self.list.bind('<Button-3>', self.blocked_menu)
-        self.list.bind('<Return>', lambda e: self.photos.toggle(self.active))
-        self.list.bind('<Map>', lambda e: self.photos.schedule())
-        right = tk.Frame(middle, bg='white', width=p(414), height=height)
-        right.pack(side='left', fill='both', expand=True, padx=(p(18), 0))
-        right.pack_propagate(False)
-        title = tk.Frame(right, bg='white')
-        title.pack(fill='x')
-        self.view_photo = self.button(title, 'View photo', lambda: self.photos.toggle(self.active), PAPER)
-        self.view_photo.pack(side='right')
-        self.name = self.label(title, '', 18, INK, True)
-        self.name.pack(side='left', fill='x', expand=True)
-        self.info = self.label(right, '', 13)
-        self.info.pack(fill='x', pady=(0, p(7)))
-        panel = self.panel = tk.Frame(right, bg=PAPER)
-        panel.pack(fill='both', expand=True)
-        panel.bind('<Configure>', self.photos.resize)
-        self.body = tk.Text(panel, wrap='word', font=self.font(15), bg=PAPER, fg=INK,
-                            bd=0, padx=p(12), pady=p(10), relief='flat', cursor='arrow')
-        sc = ttk.Scrollbar(panel, command=self.body.yview)
-        self.body.configure(yscrollcommand=sc.set)
-        sc.pack(side='right', fill='y')
-        self.body.pack(fill='both', expand=True)
-        self.body.tag_configure('when', font=self.font(12, True), foreground=ACCENT, spacing3=p(4))
-        foot = tk.Frame(box, bg='white')
-        foot.pack(fill='x', pady=(p(14), 0))
-        self.next = self.button(foot, 'Load more', self.load_more, PAPER)
-        self.delete_button = self.button(foot, 'Delete from Telegram', self.confirm_delete, PAPER)
-        self.dismiss_button = self.button(foot, 'Dismiss match', self.dismiss_match, PAPER)
-        self.act = self.button(foot, 'Report spam', self.confirm, RED, 'white')
-        self.unblock = self.button(foot, 'Unblock', self.confirm_unblock, GREEN, 'white')
-        self.older = self.button(foot, 'Older messages', self.history_more, PAPER)
-        if not self.offline:
-            self.next.pack(side='left')
-            self.act.pack(side='right')
-            self.older.pack(side='right', padx=p(8))
-        self.note = self.label(box, '', 13)
-        self.note.pack(fill='x', pady=(p(10), 0))
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(12)
+        a.form.addWidget(split, 1)
+        left = QWidget()
+        left.setObjectName('surface')
+        left.setMinimumWidth(280)
+        side = QVBoxLayout(left)
+        side.setContentsMargins(10, 10, 10, 10)
+        side.setSpacing(8)
+        split.addWidget(left)
+        heading = QHBoxLayout()
+        self.heading = theme.label(MATCHES, 14, bold=True)
+        heading.addWidget(self.heading)
+        heading.addStretch()
+        heading.addWidget(theme.button('↻', self.refresh, 'icon', 'Refresh matches'))
+        side.addLayout(heading)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Search matches')
+        self.search.setAccessibleName('Search loaded names and messages')
+        self.search.setClearButtonEnabled(True)
+        filters.addWidget(self.search, 1)
+        self.status = QComboBox()
+        self.status.setAccessibleName('Filter by status')
+        self.status.addItems(['All statuses', BLOCKED, 'Preview', 'Filtered', 'Muted', 'Check chat', 'Unblocked'])
+        filters.addWidget(self.status)
+        side.addLayout(filters)
+        self.items = {}
+        self.list = ConversationList()
+        self.list.setAccessibleName(MATCHES)
+        self.list.setMouseTracking(True)
+        self.list.setUniformItemSizes(True)
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if not self.offline
+                                   else QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setToolTip('Hold Ctrl or Shift to select multiple senders.' if not self.offline else '')
+        self.list.setItemDelegate(ConversationDelegate(self))
+        self.list.itemSelectionChanged.connect(self.selected)
+        self.list.clicked_part.connect(self.row_click)
+        self.list.verticalScrollBar().valueChanged.connect(self.photos.schedule)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.blocked_menu)
+        side.addWidget(self.list, 1)
+        self.search.textChanged.connect(self.apply_filters)
+        self.status.currentTextChanged.connect(self.apply_filters)
+        QShortcut(QKeySequence('Ctrl+F'), left, activated=self.search.setFocus)
+        self.next = theme.button('Load more', self.load_more)
+        side.addWidget(self.next)
+
+        right = QWidget()
+        right.setObjectName('surface')
+        right.setMinimumWidth(330)
+        detail = QVBoxLayout(right)
+        detail.setContentsMargins(14, 12, 14, 12)
+        detail.setSpacing(8)
+        split.addWidget(right)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 2)
+        split.setSizes([350, 610])
+        title = QHBoxLayout()
+        self.name = theme.label('', 15, bold=True)
+        self.name.setMinimumWidth(0)
+        title.addWidget(self.name, 1)
+        self.view_photo = theme.button('View photo', lambda: self.photos.toggle(self.active))
+        title.addWidget(self.view_photo)
+        self.more_menu = QMenu(right)
+        self.dismiss_button = self.more_menu.addAction('Dismiss match', self.dismiss_match)
+        self.forget_button = self.more_menu.addAction('Forget conversation', self.forget_active)
+        self.report_menu = self.more_menu.addAction('Report spam', self.confirm)
+        self.more = theme.button('⋯', lambda: self.more_menu.popup(
+            self.more.mapToGlobal(self.more.rect().bottomLeft())), 'icon', 'More actions')
+        title.addWidget(self.more)
+        detail.addLayout(title)
+        self.info = theme.label(role='muted')
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        detail.addWidget(self.info)
+
+        self.panel = QStackedWidget()
+        self.body = QTextEdit(readOnly=True)
+        self.body.setAccessibleName('Conversation')
+        self.panel.addWidget(self.body)
+        self.photo_canvas = PhotoCanvas(self.photos)
+        self.panel.addWidget(self.photo_canvas)
+        detail.addWidget(self.panel, 1)
+
+        actions = QHBoxLayout()
+        self.older = theme.button('Older messages', self.history_more)
+        self.act = theme.button('Report spam', self.confirm, 'danger')
+        self.unblock = theme.button('Unblock', self.confirm_unblock)
+        self.delete_button = theme.button('Delete from Telegram', self.confirm_delete, 'danger')
+        for widget in (self.older, self.act, self.unblock, self.delete_button):
+            actions.addWidget(widget)
+        actions.insertStretch(1)
+        detail.addLayout(actions)
+        self.note = theme.label(role='muted', wrap=True)
+        a.form.addWidget(self.note)
         self.refresh()
-        a.root.update_idletasks()
-        a.root.minsize(a.root.winfo_reqwidth(), a.root.winfo_reqheight())
-        a.root.resizable(True, True)
-        if a.root.winfo_ismapped():
-            x = max(0, (a.root.winfo_screenwidth() - a.root.winfo_reqwidth()) // 2)
-            y = max(0, (a.root.winfo_screenheight() - a.root.winfo_reqheight() - 72) // 2)
-            a.root.geometry(f'+{x}+{y}')
+
+    def choose_mode(self, mode):
+        self.app.set_mode(mode)
+        self.mode_changed()
 
     def mode_changed(self):
         for mode, button in self.mode_buttons.items():
-            selected = mode == self.app.mode
-            button.configure(bg=ACCENT if selected else PAPER, fg='white' if selected else ACCENT,
-                             relief='sunken' if selected else 'flat')
+            button.setChecked(mode == self.app.mode)
+
+    def selected_ids(self):
+        return [item.uid for item in self.list.selectedItems() if not item.isHidden()]
+
+    def select_sender(self, uid):
+        if item := self.items.get(uid):
+            self.list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            self.list.scrollToItem(item)
+
+    def adjacent_photo(self, direction):
+        if self.active is None:
+            return None
+        origin = self.list.row(self.items[self.active.user.id])
+        for index in range(origin + direction, self.list.count() if direction > 0 else -1, direction):
+            item = self.list.item(index)
+            row = self.visible_row(item.uid)
+            if not item.isHidden() and self.photos.key(row):
+                return row
+        return None
+
+    def apply_filters(self):
+        query = self.search.text().strip().casefold()
+        status = self.status.currentText()
+        count = 0
+        self.list.blockSignals(True)
+        for uid, item in self.items.items():
+            row = self.visible_row(uid)
+            text = ' '.join((row.name, row.user.username or '', row.snippet, row.search_text)).casefold()
+            visible = (status == 'All statuses' or status == row.status) and query in text
+            if not visible:
+                item.setSelected(False)
+            item.setHidden(not visible)
+            count += visible
+        self.list.blockSignals(False)
+        total = len(self.items)
+        self.heading.setText(f'Matched ({count})' if count == total else f'Matched ({count} of {total})')
+        self.selected()
+        self.photos.schedule()
 
     async def receive(self, event):
         token = self.app.auto_spam
@@ -334,10 +385,10 @@ class Review:
                         continue
                     await self.handle_opening(opening, first, token, live)
                 except (errors.RPCError, OSError, TimeoutError):
-                    self.note.configure(text='Could not finish checking a recent chat.')
+                    self.note.setText('Could not finish checking a recent chat.')
         except (errors.RPCError, OSError, TimeoutError):
             if not self.app.stopping:
-                self.note.configure(text='Could not finish the three-day lookback. Reconnect to retry.')
+                self.note.setText('Could not finish the three-day lookback. Reconnect to retry.')
 
     async def handle_opening(self, opening, first, token, live):
         uid = opening.user.id
@@ -401,20 +452,31 @@ class Review:
                 row = Chat(user, datetime.now(timezone.utc), BLOCKED, blocked_on_telegram=True)
                 self.record_block(row)
         except Exception:
-            result = 'Automatic action not confirmed. Check Blocked or review the chat.'
+            result = 'Automatic action not confirmed. Review the chat in Matched.'
         finally:
             self.action = None
             self.auto_running = False
             if not self.app.stopping:
                 self.buttons()
                 name = clean(user.first_name or 'New sender').strip()[:26]
-                self.note.configure(text=f'{name}   /   {result}')
+                self.note.setText(f'{name}   /   {result}')
 
     def write(self, text):
-        self.body.configure(state='normal')
-        self.body.delete('1.0', 'end')
-        self.body.insert('end', text)
-        self.body.configure(state='disabled')
+        self.body.setPlainText(text)
+
+    def render_messages(self, messages, *, prepend=False):
+        cursor = self.body.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        when = QTextCharFormat()
+        when.setFontWeight(QFont.Weight.DemiBold)
+        plain = QTextCharFormat()
+        cursor.beginEditBlock()
+        for outgoing, date, text in messages:
+            cursor.insertText(f"{'You' if outgoing else 'Received'}    {stamp(date)}\n", when)
+            cursor.insertText(text + '\n\n', plain)
+        cursor.endEditBlock()
+        if not prepend:
+            self.body.verticalScrollBar().setValue(0)
 
     def reset(self):
         self.has_more = False
@@ -422,15 +484,11 @@ class Review:
         if self.history_task:
             self.history_task.cancel()
         self.active = None
-        self.name.configure(text='Select a sender')
-        self.info.configure(text='Times use this PC’s local time zone.')
-        self.write('Choose a name to review messages.')
-        self.view_photo.configure(state='disabled')
-        self.unblock.pack_forget()
-        self.act.configure(state='disabled')
-        self.dismiss_button.configure(state='disabled')
-        self.delete_button.configure(state='disabled')
-        self.older.configure(state='disabled')
+        self.name.setText('Select a sender')
+        self.name.setToolTip('')
+        self.info.clear()
+        self.write('')
+        self.buttons()
 
     def visible_row(self, uid):
         return self.rows[MATCHES].get(uid) or self.rows[BLOCKED].get(uid)
@@ -445,25 +503,25 @@ class Review:
             match.history_deleted = row.history_deleted
         if uid not in self.dismissed:
             shown = match or row
-            self.insert(shown, append=append)
+            self.insert(shown, update_filter=not append)
             if self.active is shown:
-                self.history(shown)
+                self.update_detail(shown)
+                self.buttons()
 
     def refresh(self, selected_block=None):
         if self.list_task:
             self.list_task.cancel()
-        self.list.configure(selectmode='browse' if self.offline else 'extended')
-        if not self.offline:
-            self.delete_button.pack(side='left', padx=self.px(6), after=self.next)
-            self.dismiss_button.pack(side='left', padx=self.px(6), after=self.delete_button)
-        self.hint.configure(text='Select a sender to review. Hold Ctrl or Shift to select multiple.')
         self.reset()
         self.photos.clear()
-        self.list.delete(*self.list.get_children())
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.items.clear()
+        self.list.blockSignals(False)
+        self.rows[BLOCKED].clear()
         for row in self.rows[MATCHES].values():
             if row.user.id not in self.dismissed:
-                self.insert(row)
-        self.rows[BLOCKED].clear()
+                self.insert(row, update_filter=False)
+        self.apply_filters()
         self.offset = 0
         self.copies = {}
         self.load_more(selected_block)
@@ -474,51 +532,69 @@ class Review:
             if self.active is not row or self.app.stopping:
                 return
             self.write('' if messages else 'No messages were available.')
-            self.body.configure(state='normal')
-            for _, date, outgoing, text in messages:
-                timestamp = stamp(datetime.fromisoformat(date)) if date else stamp(None)
-                self.body.insert('end', ('You' if outgoing else 'Received') + '    ' + timestamp + '\n', 'when')
-                self.body.insert('end', text + '\n\n', ())
-            self.body.configure(state='disabled')
-            self.note.configure(text='Messages appear oldest first.')
+            self.render_messages((outgoing, datetime.fromisoformat(date) if date else None, text)
+                                 for _, date, outgoing, text in messages)
+            self.learn_messages(row, [text for _, _, _, text in messages])
         except Exception:
             if self.active is row and not self.app.stopping:
                 self.write('Could not load this conversation.')
 
-    def insert(self, row, *, append=False):
-        uid = str(row.user.id)
-        values = (stamp(row.date, True), row.status)
-        options = dict(text='  ' + row.name, image=self.photos.icon(row), values=values)
-        if self.list.exists(uid):
-            self.list.item(uid, **options)
-        else:
-            self.list.insert('', 'end' if append else 0, iid=uid, **options)
-        self.photos.schedule()
+    def learn_messages(self, row, texts, *, update_filter=True):
+        if texts:
+            row.search_text = (' '.join(texts) + ' ' + row.search_text)[:80000]
+            if not row.snippet:
+                row.snippet = next((text for text in texts if text.strip()), '')
+            self.insert(row, update_filter=update_filter)
 
-    def row_click(self, event):
-        if len(self.list.selection()) > 1 or event.state & 5:  # Shift or Ctrl
-            return
-        uid = self.list.identify_row(event.y)
-        row = self.visible_row(int(uid)) if uid else None
-        if row is None:
-            return
-        element = self.list.identify_element(event.x, event.y)
-        if element.rsplit('.', 1)[-1] == 'image':
+    def insert(self, row, *, update_filter=True):
+        uid = row.user.id
+        # Negative timestamps sort the newest conversations first.
+        key = (-row.date.timestamp() if row.date else float('inf'), uid)
+        self.list.blockSignals(True)
+        item = self.items.get(uid)
+        selected = bool(item and item.isSelected())
+        if item and item.order != key:
+            self.list.takeItem(self.list.row(item))
+        if item is None or item.order != key:
+            if item is None:
+                item = QListWidgetItem()
+                item.uid = uid
+            item.order = key
+            low, high = 0, self.list.count()
+            while low < high:
+                mid = (low + high) // 2
+                if self.list.item(mid).order < key:
+                    low = mid + 1
+                else:
+                    high = mid
+            self.list.insertItem(low, item)
+            item.setSelected(selected)
+            self.items[uid] = item
+        item.setText(f'{row.name} · {row.status} · {local_time(row.date)}\n{row.snippet}')
+        item.setToolTip(row.name)
+        self.list.blockSignals(False)
+        if update_filter:
+            self.apply_filters()
+
+    def row_click(self, uid, avatar):
+        row = self.visible_row(uid)
+        if avatar:
             self.photos.toggle(row)
-        elif row is not self.active:
-            self.history(row)
-        else:
+        elif row is self.active:
             self.photos.close()
+            self.buttons()
+        elif row:
+            self.history(row)
 
     def add(self, user, date, status, message):
         row = Chat(user, date, STATES[status], message)
         self.rows[MATCHES][user.id] = row
         self.insert(row)
-        self.note.configure(text='Match found. Select a sender to review the chat.')
+        self.note.setText('')
 
     def load_more(self, selected_block=None):
-        self.next.configure(state='disabled')
-        self.note.configure(text='Loading blocked senders…')
+        self.next.setEnabled(False)
+        self.note.setText('Loading blocked senders…')
         self.list_task = asyncio.create_task(self.fetch_blocked(selected_block))
 
     async def fetch_blocked(self, selected_block):
@@ -560,47 +636,86 @@ class Review:
                 row.saved_id, info, row.history_deleted = self.copies[row.user.id]
                 row.has_photo = info['has_photo']
             self.record_block(row, append=True)
-        self.next.configure(state='normal' if more else 'disabled')
-        self.note.configure(text=problem or f'{len(self.list.get_children())} senders shown.')
+        self.apply_filters()
+        self.next.setVisible(more)
+        self.note.setText(problem)
         if selected_block:
-            uid = str(selected_block.user.id)
-            self.list.selection_set(uid)
-            self.list.see(uid)
+            self.select_sender(selected_block.user.id)
+        await self.load_previews(batch)
+        self.next.setEnabled(more)
 
-    def selected(self, event=None):
-        ids = self.list.selection()
+    async def load_previews(self, batch):
+        saved = [row for row in batch if row.saved_id is not None]
+
+        def read_copies():
+            result = {}
+            for row in saved:
+                try:
+                    result[row.user.id] = [text for _, _, _, text in self.app.saved_chats.messages(row.saved_id)]
+                except Exception:
+                    continue
+            return result
+
+        texts = await asyncio.to_thread(read_copies) if saved else {}
+        remote = [row for row in batch if row.saved_id is None and
+                  not getattr(self.visible_row(row.user.id), 'snippet', '')]
+        if remote and self.client:
+            try:
+                peers = [types.InputDialogPeer(utils.get_input_peer(row.user)) for row in remote
+                         if row.user.access_hash is not None and not row.user.deleted]
+                if peers:
+                    result = await asyncio.wait_for(
+                        self.client(functions.messages.GetPeerDialogsRequest(peers)), 8)
+                    for message in result.messages:
+                        if isinstance(message.peer_id, types.PeerUser):
+                            texts.setdefault(message.peer_id.user_id, []).append(content(message))
+            except (ValueError, OSError, errors.RPCError, TimeoutError):
+                pass
+        if self.app.stopping:
+            return
+        for uid, snippets in texts.items():
+            if row := self.visible_row(uid):
+                self.learn_messages(row, snippets, update_filter=False)
+        self.apply_filters()
+
+    def selected(self):
+        ids = self.selected_ids()
         if len(ids) == 1:
-            row = self.visible_row(int(ids[0]))
+            row = self.visible_row(ids[0])
             if row and row is not self.active:
                 self.history(row)
         elif len(ids) > 1:
             self.reset()
-            self.name.configure(text=f'{len(ids)} senders selected')
-            self.write('Select one sender to review their messages.')
-        elif self.active:
+            self.name.setText(f'{len(ids)} senders selected')
+        elif self.active or self.name.text() != 'Select a sender':
             self.reset()
         self.buttons()
+
+    def update_detail(self, row):
+        self.name.setText(row.name[:33] + ('…' if len(row.name) > 33 else ''))
+        self.name.setToolTip(row.name)
+        handle = '@' + row.user.username if row.user.username else f'ID {row.user.id}'
+        self.info.setText(f'{handle}   ·   {row.status}   ·   {stamp(row.date)}')
 
     def history(self, row):
         self.reset()
         self.active = row
-        self.view_photo.configure(state='normal' if self.photos.key(row) else 'disabled')
-        self.name.configure(text=row.name[:32] + ('…' if len(row.name) > 32 else ''))
-        handle = '@' + row.user.username if row.user.username else f'ID {row.user.id}'
-        self.info.configure(text=f'{handle}\n{row.status}   /   {stamp(row.date)}')
+        self.update_detail(row)
         self.write(row.snippet or 'Loading messages…')
-        if row.saved_id is not None:
-            self.buttons()
-            self.history_task = asyncio.create_task(self.read_saved(row))
-            return
-        self.note.configure(text='Messages appear oldest first. Selecting a conversation does not mark it read.')
         self.before = 0
         self.buttons()
-        self.history_more()
+        if row.saved_id is not None:
+            self.history_task = asyncio.create_task(self.read_saved(row))
+        elif self.client:
+            self.history_more()
+        else:
+            self.write(row.snippet)
 
     def history_more(self):
+        if self.active is None or self.client is None:
+            return
         self.has_more = False
-        self.older.configure(state='disabled')
+        self.older.hide()
         self.history_task = asyncio.create_task(self.messages(self.active, self.before))
 
     async def messages(self, row, before):
@@ -612,48 +727,48 @@ class Review:
             if not before:
                 self.write('' if messages else 'No messages available. The chat may have been deleted.')
             if messages:
-                # Telegram returns each page newest first. Prepend older pages to keep the whole chat in order.
-                self.body.configure(state='normal')
-                self.body.mark_set('page_start', '1.0')
-                self.body.mark_gravity('page_start', 'right')
-                for m in reversed(messages):
-                    self.body.insert('page_start', ('You' if m.out else 'Received') + '    ' + stamp(m.date) + '\n', 'when')
-                    self.body.insert('page_start', content(m) + '\n\n', ())
-                self.body.mark_unset('page_start')
-                self.body.configure(state='disabled')
-                self.body.yview_moveto(0)
+                chronological = [(m.out, m.date, content(m)) for m in reversed(messages)]
+                self.render_messages(chronological, prepend=bool(before))
                 self.before = messages[-1].id
-            if len(page) == 20 and self.before != before:
-                self.has_more = True
-                if self.photos.viewer is None:
-                    self.older.configure(state='normal')
+                self.learn_messages(row, [text for _, _, text in chronological])
+            self.has_more = len(page) == 20 and self.before != before
             self.buttons()
         except Exception:
             if self.active is row and not self.app.stopping:
                 if not before and not row.snippet:
                     self.write('Message history unavailable.')
-                self.note.configure(text='Could not load messages. Click Refresh to try again.')
+                self.note.setText('Could not load messages. Refresh to try again.')
                 self.buttons()
 
     def can_report(self, row):
         return (row is not None and not self.offline and not self.app.stopping and
-                not self.action and len(self.list.selection()) <= 1 and
+                not self.action and len(self.selected_ids()) <= 1 and
                 not row.history_deleted and unknown(row.user))
 
     def buttons(self):
         row = self.active
-        self.dismiss_button.configure(state='normal' if row and not self.action and not self.offline
-                                      else 'disabled')
-        self.act.configure(state='normal' if self.can_report(row) else 'disabled')
-        self.delete_button.configure(
-            text='Stop after current' if self.deleting else 'Delete from Telegram',
-            state='normal' if (self.deleting and not self.stop_deleting or
-                               not self.action and self.selected_blocked()) else 'disabled')
-        if row and row.blocked_on_telegram and len(self.list.selection()) <= 1:
-            self.unblock.pack(side='right', padx=self.px(6), before=self.older)
-            self.unblock.configure(state='disabled' if self.action else 'normal')
-        else:
-            self.unblock.pack_forget()
+        busy = bool(self.action or self.app.stopping)
+        blocked = bool(row and row.blocked_on_telegram)
+        can_report = bool(row and not blocked and self.can_report(row))
+        can_dismiss = bool(row and not self.offline and not blocked)
+        can_forget = bool(row and row.saved_id is not None)
+        self.view_photo.setVisible(bool(row and self.photos.key(row)))
+        self.dismiss_button.setVisible(can_dismiss)
+        self.dismiss_button.setEnabled(not busy)
+        self.forget_button.setVisible(can_forget)
+        self.forget_button.setEnabled(not busy)
+        self.report_menu.setVisible(blocked and self.can_report(row))
+        self.more.setVisible(can_dismiss or can_forget or self.report_menu.isVisible())
+        self.act.setVisible(can_report)
+        self.unblock.setVisible(blocked)
+        self.unblock.setEnabled(not busy)
+        self.older.setVisible(self.has_more and self.photos.viewer is None)
+        selected = self.selected_blocked()
+        self.delete_button.setText('Stop after current' if self.deleting else
+                                   (f'Delete {len(selected)} from Telegram' if len(selected) > 1
+                                    else 'Delete from Telegram'))
+        self.delete_button.setVisible(bool(selected or self.deleting))
+        self.delete_button.setEnabled(not self.stop_deleting if self.deleting else not busy)
 
     def dismiss_match(self):
         if self.offline or self.active is None or self.action:
@@ -661,16 +776,16 @@ class Review:
         uid = self.active.user.id
         self.dismissed.add(uid)
         self.rows[MATCHES].pop(uid, None)
-        self.list.delete(str(uid))
-        self.reset()
-        self.note.configure(text='Match dismissed.')
+        self.list.takeItem(self.list.row(self.items.pop(uid)))
+        self.apply_filters()
+        self.note.setText('Match dismissed.')
 
     def selected_blocked(self):
         if self.offline or self.app.stopping:
             return []
         rows = self.rows[BLOCKED]
-        return [rows[uid] for item in self.list.selection() if (uid := int(item)) in rows
-                and rows[uid].blocked_on_telegram]
+        return [rows[uid] for uid in self.selected_ids() if uid in rows
+                and rows[uid].blocked_on_telegram and not rows[uid].history_deleted]
 
     def confirm_delete(self):
         if self.deleting:
@@ -685,7 +800,8 @@ class Review:
                 f'Delete {target} from your Telegram account? The senders will stay blocked.',
                 default='no', icon='warning', parent=self.app.root):
             return
-        cached = self.photos.original if len(rows) == 1 and rows[0] is self.active else None
+        cached = self.photos.original if (len(rows) == 1 and self.active
+                                         and rows[0].user.id == self.active.user.id) else None
         self.deleting = True
         self.action = asyncio.create_task(self.delete_selected(rows, cached))
         self.buttons()
@@ -697,7 +813,7 @@ class Review:
                 if self.stop_deleting or self.app.stopping:
                     break
                 checked += 1
-                self.note.configure(text=f'Processing {checked} of {len(rows)}…')
+                self.note.setText(f'Processing {checked} of {len(rows)}…')
                 try:
                     peer, newest, key, has_photo = await asyncio.wait_for(
                         snapshot(self.client, self.app.saved_chats, row, cached, blocked_only=True), 90)
@@ -722,22 +838,22 @@ class Review:
                     result += f' Stopped with {len(rows) - checked} left to check.'
                 if cleared < checked:
                     result += ' Check Telegram for the remaining conversations.'
-                self.note.configure(text=result)
+                self.note.setText(result)
                 messagebox.showinfo('Delete from Telegram', result, parent=self.app.root)
 
-    def blocked_menu(self, event):
+    def blocked_menu(self, point):
         if self.action or self.app.stopping:
             return
-        iid = self.list.identify_row(event.y)
-        row = self.rows[BLOCKED].get(int(iid)) if iid else None
+        item = self.list.itemAt(point)
+        row = self.visible_row(item.uid) if item else None
         if row and row.saved_id is not None:
-            menu = self.blocked_actions
-            menu.delete(0, 'end')
-            menu.add_command(label='Forget conversation', command=lambda: self.confirm_forget(row))
-            try:
-                menu.tk_popup(event.x_root, event.y_root)
-            finally:
-                menu.grab_release()
+            menu = QMenu(self.list)
+            menu.addAction('Forget conversation', lambda: self.confirm_forget(row))
+            menu.exec(self.list.viewport().mapToGlobal(point))
+
+    def forget_active(self):
+        if self.active:
+            self.confirm_forget(self.active)
 
     def confirm_forget(self, row):
         if self.action or self.app.stopping:
@@ -752,7 +868,7 @@ class Review:
             await asyncio.to_thread(self.app.saved_chats.remove_sender, row.user.id)
         except Exception:
             if not self.app.stopping:
-                self.note.configure(text='Could not remove the conversation.')
+                self.note.setText('Could not remove the conversation.')
         else:
             if not self.app.stopping:
                 match = self.rows[MATCHES].get(row.user.id)
@@ -767,7 +883,7 @@ class Review:
 
     def confirm_unblock(self):
         row = self.active
-        if (self.action or self.app.stopping or len(self.list.selection()) > 1 or
+        if (self.action or self.app.stopping or len(self.selected_ids()) > 1 or
                 not row or not row.blocked_on_telegram):
             return
         if not messagebox.askyesno('Unblock sender?',
@@ -777,7 +893,7 @@ class Review:
             return
         self.action = asyncio.create_task(self.perform_unblock(row))
         self.buttons()
-        self.note.configure(text='Waiting for Telegram…')
+        self.note.setText('Waiting for Telegram…')
 
     async def perform_unblock(self, row):
         uid = row.user.id
@@ -793,7 +909,7 @@ class Review:
         if self.app.stopping:
             return
         if not ok:
-            self.note.configure(text='Could not finish updating the sender’s status. Click Refresh to check.')
+            self.note.setText('Could not finish updating the sender’s status. Click Refresh to check.')
             self.buttons()
             return
         self.rows[BLOCKED].pop(uid, None)
@@ -803,7 +919,7 @@ class Review:
             match.blocked_on_telegram = False
         self.refresh()
         self.buttons()
-        self.note.configure(text=f'Unblocked {row.name[:32]}.')
+        self.note.setText(f'Unblocked {row.name[:32]}.')
 
     def confirm(self):
         row = self.active
@@ -816,7 +932,7 @@ class Review:
             return
         self.action = asyncio.create_task(self.perform(row, self.photos.original))
         self.buttons()
-        self.note.configure(text='Working…')
+        self.note.setText('Working…')
 
     async def perform(self, row, cached_photo=None):
         blocked = None
@@ -856,7 +972,7 @@ class Review:
             if not self.app.stopping and result:
                 if blocked:
                     self.record_block(blocked)
-                self.note.configure(text=f'{row.name[:26]}   /   {result}')
+                self.note.setText(f'{row.name[:26]}   /   {result}')
                 self.buttons()
                 messagebox.showinfo('Telegram response', f'{row.name}\n\n{result}', parent=self.app.root)
 

@@ -4,7 +4,7 @@
 
 <p align="center">Review unfamiliar Telegram senders on Windows. Keep your main inbox quiet and decide who to block.</p>
 
-<p align="center"><strong><a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi">Download the Windows installer</a></strong> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox.exe">Portable app</a> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest">Release notes</a></p>
+<p align="center"><strong><a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi">Download the Windows installer</a></strong> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Portable.zip">Portable app</a> &nbsp; · &nbsp; <a href="https://github.com/bichuga/quiet-inbox/releases/latest">Release notes</a></p>
 
 Quiet Inbox is an independent Windows app that uses the Telegram API. New accounts start in **Preview**. Choose **Auto-Filter** to automatically mute and archive matching new private chats from strangers. You can also choose **Auto-Block** for new private chats started by people outside your contacts. Deleting a Telegram conversation still requires confirmation.
 
@@ -20,7 +20,7 @@ The demo shows the 1.1.0 interface with fictional messages. [Video credits](http
 
 You need a 64-bit Windows PC (Windows 10 or 11), a phone signed in to Telegram and your own Telegram API details. The download includes Python and all required libraries. No terminal or Premium subscription is needed.
 
-1. **Install.** Download [QuietInbox-Setup.msi](https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi), open it, choose **Install**, then **Finish**. To reopen it, search Start for **Quiet Inbox**. The portable version runs directly from the EXE.
+1. **Install.** Download [QuietInbox-Setup.msi](https://github.com/bichuga/quiet-inbox/releases/latest/download/QuietInbox-Setup.msi), open it, choose **Install**, then **Finish**. To reopen it, search Start for **Quiet Inbox**. For the portable version, extract the ZIP and open QuietInbox.exe from the extracted folder.
 2. **Connect once.** In Quiet Inbox, choose **Open my.telegram.org**. Sign in there, choose **API development tools** and create an application if prompted. Enter an app title, a unique short name and Desktop as the platform. Copy **App api_id** and **App api_hash** into Quiet Inbox. [Telegram's instructions](https://core.telegram.org/api/obtaining_api_id) explain how to get them.
 3. **Sign in.** Choose **Continue to QR sign-in**. On your phone, open Telegram > Settings > Devices > Link Desktop Device. Scan the code on your own PC, approve the login and enter your two-step password if requested. Leave **Keep me signed in on this PC** selected to reconnect automatically on later launches. Never share a login QR code, API hash or password.
 4. **Review.** Select a name to see available messages and local timestamps. Switch between **Preview**, **Auto-Filter**, and **Auto-Block** without signing in again. Quiet Inbox remembers the mode for each signed-in account. Keep the window open or minimized while you want filtering.
@@ -29,23 +29,21 @@ The installer and portable app are unsigned. Windows may display an unknown-publ
 
 ## Updates
 
-Quiet Inbox checks this repository's latest stable release after startup and once a day while open. When a new release is available, Quiet Inbox offers **Update now** or **Later**. Choose **Check for updates** in the footer to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens and reconnects if there is a saved sign-in. The portable app opens the release page so you can download the new EXE.
+Quiet Inbox checks this repository's latest stable release after startup and once a day while open. When a new release is available, Quiet Inbox offers **Update now** or **Later**. Choose **Check for updates** in Settings to check any time. If you installed using the MSI, Quiet Inbox can download and verify the new installer against GitHub's SHA-256 digest. It asks for confirmation before updating, then reopens and reconnects if there is a saved sign-in. The portable app opens the release page so you can download the new ZIP.
 
 If you are on v1.0.0, close Quiet Inbox and run the new MSI once to get in-app updates.
 
 ## What the review screen shows
 
 <p align="center">
-  <a href="docs/chat-review.jpg"><img src="docs/chat-review.jpg" width="800" alt="Quiet Inbox showing fictional senders with profile thumbnails, the earlier two-tab layout, and the Report spam button."></a>
+  <a href="docs/matched.png"><img src="docs/matched.png" width="920" alt="Quiet Inbox with one Matched list, sample messages and sender status badges."></a>
   <br>
-  <em>Live mode in 1.4.0 with sample data. Select the screenshot to see it at full size.</em>
+  <em>Quiet Inbox 2.0 with fictional senders and messages.</em>
 </p>
 
-| View | What's in it | Time shown in the list |
-| --- | --- | --- |
-| Matched | Recent matches and blocked senders. Check the Status column to see which are blocked. | First message or block time |
+**Matched** shows recent matches and blocked senders in one list, newest first, with message previews and status badges. Search loaded names and message text or filter by status. **Load more** fetches additional senders when available. **Dismiss match** in the sender’s menu removes a match from the list without changing Telegram.
 
-Choose **Dismiss match** in Matched to remove an entry from the review list without changing Telegram. Choose **Load more** to see additional senders. The message panel shows the latest 20 messages, oldest first. Choose **Older messages** to add earlier messages above them. Times use your PC's local time zone. The conversation panel shows text, captions and attachment labels. Click a sender thumbnail to enlarge the Telegram profile photo in the chat panel. Resize or maximize the window to see it larger. Click the sender name or another part of the row to return to the conversation. You can also click the thumbnail again or click the enlarged photo. If Telegram has no available photo, the sender list displays initials.
+Select a row to read the chat in local time, oldest first. **Older messages** adds earlier messages at the top. Click a sender’s thumbnail to show their profile photo. Click the thumbnail or the enlarged photo again, or click the sender name, to return to the chat. Drag the divider to give the photo more room. Double-click the enlarged photo for full screen, use the left and right arrow keys to browse available photos, and press Esc to close it.
 
 **Report spam** asks you to confirm the sender, then requests a spam report and a block. Once the block succeeds, Quiet Inbox removes your copy of the Telegram conversation. [Telegram limits spam reports to eligible chats](https://core.telegram.org/method/messages.reportSpam). The block is still attempted if reporting is unavailable.
 
@@ -67,15 +65,15 @@ After connecting or reconnecting, Quiet Inbox checks the previous three days for
 
 ## Privacy and removal
 
-Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. Earlier conversations in **Blocked** remain available after you disconnect or reopen the app. In **Matched**, right-click a sender and choose **Forget conversation** to remove their retained messages and profile photo from Quiet Inbox. Update checks contact GitHub to read release information.
+Signing in creates a full Telegram user session. Quiet Inbox uses [Telethon](https://github.com/LonamiWebs/Telethon) and connects to Telegram from your PC. No separate filtering server, analytics or AI service receives your messages. The app fetches recent messages to check history and displays conversations on demand. Earlier conversations in **Matched** remain available after you disconnect or reopen the app. In **Matched**, right-click a sender and choose **Forget conversation** to remove their retained messages and profile photo from Quiet Inbox. Update checks contact GitHub to read release information.
 
 Windows Credential Manager stores your API ID and hash for your Windows user on this PC. When **Keep me signed in on this PC** is selected, the desktop app also saves the Telegram session key under **Quiet Inbox - Telegram session**. Treat the session key like a password because it can grant access to your Telegram account. Software running as your Windows user may be able to read it. Your two-step password is never saved. [Telethon session documentation](https://docs.telethon.dev/en/stable/concepts/sessions.html#string-sessions)
 
-Closing Quiet Inbox stops filtering and keeps a remembered sign-in. **Sign out** removes it and asks Telegram to end the session. If Telegram cannot confirm sign-out, you can end the session in Telegram > Settings > Devices. **Forget saved sign-in** on the connection screen removes the local copy. Use Telegram's Devices screen to end it remotely.
+Closing Quiet Inbox stops filtering and keeps a remembered sign-in. **Sign out** in Settings removes it and asks Telegram to end the session. If Telegram cannot confirm sign-out, you can end the session in Telegram > Settings > Devices. **Forget saved sign-in** on the connection screen removes the local copy. Use Telegram's Devices screen to end it remotely.
 
-To clear the API details too, choose **Forget saved API details**. You can also remove the **Quiet Inbox - Telegram API** and **Quiet Inbox - Telegram session** entries in Windows Credential Manager > Windows Credentials. The installer and portable EXE share both entries. The command-line client shares the API entry and uses a temporary sign-in.
+To clear the API details too, choose **Forget saved API details**. You can also remove the **Quiet Inbox - Telegram API** and **Quiet Inbox - Telegram session** entries in Windows Credential Manager > Windows Credentials. The installed and portable apps share both entries. The command-line client shares the API entry and uses a temporary sign-in.
 
-To remove the app, uninstall it through Windows Settings > Apps > Installed apps, or delete the portable EXE. Use **Sign out** and **Forget saved API details** first if you want to clear your sign-in and API details from this PC. Changes already made in Telegram remain on your account.
+To remove the app, uninstall it through Windows Settings > Apps > Installed apps, or delete the extracted portable folder. Use **Sign out** and **Forget saved API details** first if you want to clear your sign-in and API details from this PC. Changes already made in Telegram remain on your account.
 
 ## For developers
 

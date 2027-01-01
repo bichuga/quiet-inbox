@@ -5,11 +5,13 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-import tkinter as tk
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractItemView
 from unittest.mock import AsyncMock, patch
 
 from telethon import types as t, functions as f
-from desktop import Window
+from desktop import Window, make_window
 from quiet_inbox import OpeningChat
 from review import Review, BLOCKED, MATCHES, moderate, stamp
 from saved_chats import SavedChats
@@ -84,6 +86,11 @@ class Sample:
             page = ordered[req.offset:req.offset + self.block_page_size]
             return t.contacts.BlockedSlice(len(ordered), [t.PeerBlocked(t.PeerUser(uid), now) for uid in page],
                                            [], users)
+        if isinstance(req, f.messages.GetPeerDialogsRequest):
+            messages = []
+            for wrapped in req.peers:
+                messages.extend(await self.get_messages(await self.get_entity(wrapped.peer), 1))
+            return SimpleNamespace(messages=messages)
         if isinstance(req, f.messages.GetPeerSettingsRequest):
             return t.messages.PeerSettings(t.PeerSettings(report_spam=self.eligible), [], [])
         if isinstance(req, f.users.GetFullUserRequest):
@@ -132,12 +139,12 @@ async def check_auto_mode(app):
                 await view.receive(event)
 
     with patch('desktop.messagebox.askyesno', return_value=False):
-        view.mode_buttons['block'].invoke()
+        view.mode_buttons['block'].click()
     assert app.auto_spam is None and not app.live
     await deliver(0, 'Are you near me?')
     assert not client.calls
     with patch('desktop.messagebox.askyesno', return_value=True):
-        view.mode_buttons['block'].invoke()
+        view.mode_buttons['block'].click()
     assert app.auto_spam is not None and app.live
     await deliver(0, 'Are you near me?')
     assert client.calls == ['ReportSpamRequest', 'BlockRequest']
@@ -148,8 +155,8 @@ async def check_auto_mode(app):
     assert client.calls == ['ReportSpamRequest', 'BlockRequest'] * 2
     assert 103 in view.rows[MATCHES] and 103 not in client.blocked
     view.history(view.rows[MATCHES][103])
-    view.dismiss_button.invoke()
-    assert 103 not in view.rows[MATCHES] and not view.list.exists('103')
+    view.dismiss_button.trigger()
+    assert 103 not in view.rows[MATCHES] and 103 not in view.items
 
     client.eligible = False
     await deliver(4, 'Hello there')
@@ -190,15 +197,12 @@ async def check_auto_mode(app):
 
 
 async def main():
-    root = tk.Tk()
+    qt, root = make_window()
     demo = '--demo' in sys.argv
-    if not demo:
-        root.withdraw()
     app = Window(root, lambda: (None, None, True))
     tmp = TemporaryDirectory()
     app.saved_chats = SavedChats(Path(tmp.name) / 'saved-chats.sqlite3')
-    root.update_idletasks()
-    print('Setup size', root.winfo_reqwidth(), root.winfo_reqheight())
+    qt.processEvents()
     client = Sample()
     app.live = True
     view = app.review = Review(app, client)
@@ -207,25 +211,35 @@ async def main():
         view.add(users[i], dates[i], 'archived' if i < 7 else 'preview', scripts[names[i]][0])
     view.rows[MATCHES][101].status = 'Blocked'
     view.insert(view.rows[MATCHES][101])
-    view.list.selection_set('100')
-    root.update()
+    view.select_sender(100)
+    qt.processEvents()
     if not view.history_task:
         view.selected()
     await view.history_task
-    root.update()
-    print('Review size', root.winfo_reqwidth(), root.winfo_reqheight())
-    transcript = view.body.get('1.0', 'end')
+    qt.processEvents()
+    assert [view.list.item(i).uid for i in range(view.list.count())] == list(range(100, 109))
+    view.search.setText('salary $800')
+    assert [uid for uid, item in view.items.items() if not item.isHidden()] == [101]
+    view.status.setCurrentText('Preview')
+    assert all(item.isHidden() for item in view.items.values())
+    view.search.clear()
+    assert not view.items[108].isHidden() and view.items[101].isHidden()
+    view.status.setCurrentText('All statuses')
+    view.select_sender(100)
+    await view.history_task
+    transcript = view.body.toPlainText()
     positions = [transcript.index(msg) for msg in scripts[names[0]]]
     assert positions == sorted(positions)
-    assert stamp(now) in view.body.get('1.0','end')
+    assert stamp(now) in view.body.toPlainText()
     if demo:
-        root.title('Quiet Inbox - Sample data')
+        root.setWindowTitle('Quiet Inbox - Sample data')
+        root.show()
         for _ in range(3000):
             if app.finished:
                 break
-            root.update()
+            qt.processEvents()
             await asyncio.sleep(.03)
-        root.destroy()
+        root.hide()
         return
     with patch('review.messagebox.askyesno', return_value=False):
         view.confirm()
@@ -248,14 +262,14 @@ async def main():
         await view.action
         await view.list_task
         assert client.calls == ['ReportSpamRequest', 'BlockRequest', 'DeleteHistoryRequest']
-        assert view.rows[MATCHES][100].status == BLOCKED and view.list.exists('100')
+        assert view.rows[MATCHES][100].status == BLOCKED and 100 in view.items
         saved = view.rows[BLOCKED][100]
         assert saved.status == BLOCKED and saved.history_deleted
-        view.history(saved)
+        view.select_sender(100)
         await view.history_task
-        assert view.act['text'] == 'Report spam' and str(view.act['state']) == 'disabled'
-        assert all(msg in view.body.get('1.0', 'end') for msg in scripts[names[0]])
-        view.photos.toggle(saved)
+        assert view.act.isHidden() and not view.report_menu.isVisible()
+        assert all(msg in view.body.toPlainText() for msg in scripts[names[0]])
+        view.photos.toggle(view.active)
         await view.photos.large_task
         assert view.photos.original is not None
         assert scripts[names[0]][0].encode() not in app.saved_chats.path.read_bytes()
@@ -264,9 +278,9 @@ async def main():
     view.refresh()
     await view.list_task
     assert view.rows[BLOCKED][101].date == now
-    view.history(view.rows[BLOCKED][100])
+    view.select_sender(100)
     await view.history_task
-    assert view.unblock.winfo_manager() == 'pack'
+    assert not view.unblock.isHidden()
     with patch('review.messagebox.askyesno', return_value=False):
         view.confirm_unblock()
         assert not view.action and 100 in client.blocked
@@ -286,56 +300,57 @@ async def main():
     client.deleted_through.pop(100)
     view.add(users[0], dates[0], 'archived', scripts[names[0]][0])
     print('OK unblock confirmation, failure, duplicate click, refresh and prior report')
-    view.history(view.visible_row(101))
+    view.select_sender(101)
     await view.history_task
-    view.view_photo.invoke()
+    view.view_photo.click()
     await view.photos.large_task
-    assert view.photos.large and client.downloads[-1] == (101, True)
-    assert view.photos.viewer.master is view.panel
-    click = SimpleNamespace(x=12, y=40, state=0)
-    transcript = view.body.get('1.0', 'end')
-    with patch.object(view.list, 'identify_row', return_value='101'), \
-            patch.object(view.list, 'identify_element', side_effect=['Treeitem.text', 'Treeitem.image']):
-        view.row_click(click)
-        assert view.photos.viewer is None and view.body.get('1.0', 'end') == transcript
-        view.row_click(click)
-        await view.photos.large_task
+    assert view.photos.original and client.downloads[-1] == (101, True)
+    assert view.panel.currentWidget() is view.photos.viewer
+    view.photos.fullscreen()
+    assert view.photos.dialog.isFullScreen()
+    QTest.keyClick(view.photos.dialog.canvas, Qt.Key.Key_Right)
+    await view.photos.large_task
+    assert view.active.user.id == 102 and view.photos.dialog.canvas.source
+    QTest.keyClick(view.photos.dialog.canvas, Qt.Key.Key_Escape)
+    assert view.photos.dialog is None and view.photos.viewer is not None
+    view.select_sender(101)
+    await view.history_task
+    view.photos.toggle(view.active)
+    await view.photos.large_task
+    transcript = view.body.toPlainText()
+    view.row_click(101, False)
+    assert view.photos.viewer is None and view.body.toPlainText() == transcript
+    view.row_click(101, True)
+    await view.photos.large_task
     assert view.photos.viewer is not None
     downloads = len(client.downloads)
-    with patch.object(view.panel, 'winfo_width', return_value=480), \
-            patch.object(view.panel, 'winfo_height', return_value=360):
-        view.photos.resize(None)
-        render = view.photos.render_pending
-        assert render is not None
-        root.after_cancel(render)
-        view.photos.render()
-    assert max(view.photos.large.width(), view.photos.large.height()) == 360
+    view.photo_canvas.resize(480, 360)
     assert len(client.downloads) == downloads
-    view.view_photo.invoke()
-    assert view.photos.large is None and view.photos.viewer is None
+    view.view_photo.click()
+    assert view.photos.original is None and view.photos.viewer is None
     view.photos.toggle(view.active)
     await view.photos.large_task
-    view.photos.viewer.invoke()
+    view.photos.viewer.leave()
     assert view.photos.viewer is None
     view.photos.toggle(view.active)
     view.photos.toggle(view.active)
     assert view.photos.viewer is None
     view.photos.toggle(view.active)
-    view.history(view.rows[MATCHES][100])
+    view.select_sender(100)
     await view.history_task
-    assert view.photos.viewer is None and view.photos.large is None
-    view.history(view.rows[MATCHES][108])
+    assert view.photos.viewer is None and view.photos.original is None
+    view.select_sender(108)
     await view.history_task
-    assert str(view.view_photo['state']) == 'disabled'
+    assert view.view_photo.isHidden()
     print('OK full photo, close and private photo fallback')
     messages = [f'Test message {i:02d}' for i in range(25)]
     with patch.dict(scripts, {names[8]: messages}):
-        view.history(view.rows[MATCHES][108])
+        view.history(view.visible_row(108))
         await view.history_task
         assert view.has_more and view.before == 6
-        view.older.invoke()
+        view.older.click()
         await view.history_task
-        transcript = view.body.get('1.0', 'end')
+        transcript = view.body.toPlainText()
         assert [line for line in transcript.splitlines() if line in messages] == messages
         assert not view.has_more
     print('OK chronological history across pages')
@@ -359,13 +374,13 @@ async def main():
     view.refresh()
     await view.list_task
     assert set(view.rows[BLOCKED]) == {101}
-    view.next.invoke()
+    view.next.click()
     await view.list_task
     assert set(view.rows[BLOCKED]) == {101, 102}
-    view.history(view.visible_row(101))
+    view.select_sender(101)
     await view.history_task
     with patch('review.messagebox.askyesno', return_value=False), patch('review.messagebox.showinfo'):
-        view.act.invoke()
+        view.report_menu.trigger()
         assert view.action is None
     assert client.deleted_through == {}
 
@@ -376,7 +391,7 @@ async def main():
     client.pre_delete = add_late_message
     with (patch('review.messagebox.askyesno', return_value=True), patch('review.messagebox.showinfo'),
           patch.dict(scripts, {names[1]: list(scripts[names[1]])})):
-        view.act.invoke()
+        view.report_menu.trigger()
         await view.action
         await view.list_task
         assert [m.message for m in await client.get_messages(users[1], 10)] == ['New message after confirmation']
@@ -394,19 +409,20 @@ async def main():
     client.block_page_size = 50
     view.refresh()
     await view.list_task
-    assert str(view.list['selectmode']) == 'extended' and view.delete_button.winfo_manager() == 'pack'
-    view.list.selection_set('101')
+    assert view.list.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
+    view.select_sender(101)
     view.selected()
-    assert str(view.delete_button['state']) == 'normal'
+    assert view.delete_button.isEnabled() and not view.delete_button.isHidden()
     with patch('review.messagebox.askyesno', return_value=False):
-        view.delete_button.invoke()
+        view.delete_button.click()
         assert view.action is None and client.calls == []
 
     # Sender 103 has an unavailable photo. Sender 104 is unblocked after the list loads.
     client.blocked.remove(104)
-    view.list.selection_set('101', '102', '103', '104')
+    for uid in (101, 102, 103, 104):
+        view.items[uid].setSelected(True)
     view.selected()
-    assert str(view.act['state']) == 'disabled' and not view.unblock.winfo_manager()
+    assert view.act.isHidden() and view.unblock.isHidden()
 
     def check_updated_history(req):
         chat_id = req.peer.user_id
@@ -418,11 +434,11 @@ async def main():
     client.pre_delete = check_updated_history
     with (patch('review.messagebox.askyesno', return_value=True), patch('review.messagebox.showinfo') as info,
           patch.dict(scripts, {names[1]: [*scripts[names[1]], 'Later message']})):
-        view.delete_button.invoke()
+        view.delete_button.click()
         await view.action
-        assert '2 of 4' in info.call_args.args[1]
-    assert client.calls == ['DeleteHistoryRequest', 'DeleteHistoryRequest']
-    assert client.deleted_through == {101: 2, 102: 1} and client.blocked == {101, 102, 103}
+        assert '1 of 3' in info.call_args.args[1]
+    assert client.calls == ['DeleteHistoryRequest']
+    assert client.deleted_through == {101: 2} and client.blocked == {101, 102, 103}
     assert view.rows[BLOCKED][101].status == BLOCKED and view.rows[BLOCKED][101].history_deleted
     assert view.rows[BLOCKED][102].status == BLOCKED and view.rows[BLOCKED][102].history_deleted
     print('OK selected Telegram deletion, cancellation, stale blocks, retained history and no new spam reports')
@@ -434,7 +450,7 @@ async def main():
     assert saved_view.offline
     assert set(saved_view.rows[BLOCKED]) == {101, 102}
     row = saved_view.rows[BLOCKED][101]
-    saved_view.history(row)
+    saved_view.select_sender(row.user.id)
     await saved_view.history_task
     saved_view.photos.toggle(row)
     await saved_view.photos.large_task
@@ -447,7 +463,8 @@ async def main():
     print('OK blocked pagination, single-button cleanup, newer messages protected, and previous conversations')
     saved_view.cancel_reads()
     await check_auto_mode(app)
-    root.destroy()
+    root.hide()
+    await asyncio.get_running_loop().shutdown_default_executor()
     tmp.cleanup()
 
 

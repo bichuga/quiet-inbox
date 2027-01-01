@@ -8,7 +8,7 @@ from unittest.mock import patch
 import updates
 
 payload = b'fictional MSI'
-tag = 'v1.10.0'
+tag = 'v2.10.0'
 checksum = hashlib.sha256(payload).hexdigest()
 asset = {
     'name': updates.INSTALLER,
@@ -18,15 +18,15 @@ asset = {
     'browser_download_url': f'{updates.RELEASES}/download/{tag}/{updates.INSTALLER}',
 }
 release = {'tag_name': tag, 'assets': [asset]}
-update = updates.parse_release(release, current='1.9.0')
+update = updates.parse_release(release, current='2.9.0')
 assert update and update.digest == checksum and update.size == len(payload)
-assert updates.parse_release(release, current='1.10.0') is None
-assert updates.parse_release(release, current='2.0.0') is None
-assert updates.parse_release({**release, 'prerelease': True}) is None
-assert updates.parse_release({**release, 'tag_name': '../../other'}) is None
+assert updates.parse_release(release, current='2.10.0') is None
+assert updates.parse_release(release, current='3.0.0') is None
+assert updates.parse_release({**release, 'prerelease': True}, current='2.9.0') is None
+assert updates.parse_release({**release, 'tag_name': '../../other'}, current='2.9.0') is None
 for changed in ({'browser_download_url': 'https://example.org/setup.msi'},
                 {'digest': None}, {'size': updates.MAX_INSTALLER + 1}):
-    bad = updates.parse_release({**release, 'assets': [{**asset, **changed}]})
+    bad = updates.parse_release({**release, 'assets': [{**asset, **changed}]}, current='2.9.0')
     assert bad and bad.digest is None
 
 cancelled = Event()
