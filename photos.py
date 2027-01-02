@@ -69,6 +69,10 @@ class PhotoCanvas(QWidget):
         self.large = None
         self.source = None
         self.message = ''
+        if preview:
+            self.square_resize = QTimer(self)
+            self.square_resize.setSingleShot(True)
+            self.square_resize.timeout.connect(lambda: self.setFixedHeight(self.width()))
 
     def leave(self):
         if self.preview:
@@ -129,9 +133,14 @@ class PhotoCanvas(QWidget):
 
     def resizeEvent(self, event):
         self.large = None
+        if self.preview and self.height() != self.width():
+            self.square_resize.start(0)
         super().resizeEvent(event)
 
     def set_photo(self, source, message):
+        if self.preview and source and source.width() != source.height():
+            side = min(source.width(), source.height())
+            source = source.copy((source.width() - side) // 2, (source.height() - side) // 2, side, side)
         self.source, self.message, self.large = source, message, None
         self.update()
 
@@ -144,7 +153,7 @@ class Photos:
         self.requested = set()
         self.queue = asyncio.Semaphore(3)
         self.viewer = self.large_task = self.original = self.dialog = None
-        self.preview_task = self.preview_key = None
+        self.preview_task = self.preview_key = self.preview_image = None
         self.timer = QTimer(review.app.box)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.visible)
@@ -208,7 +217,7 @@ class Photos:
         if self.preview_task:
             self.preview_task.cancel()
             self.preview_task = None
-        self.preview_key = None
+        self.preview_key = self.preview_image = None
         preview = self.view.photo_preview
         preview.set_photo(None, '')
         preview.hide()
@@ -224,11 +233,12 @@ class Photos:
 
     async def load_preview(self, row, key):
         try:
-            image = await self.image(row, False)
+            image = await self.image(row, True)
         except Exception:
             return
         if (image and not self.view.app.stopping and row is self.view.active
                 and self.preview_key == key):
+            self.preview_image = image
             preview = self.view.photo_preview
             preview.set_photo(pixmap(image), '')
             preview.setVisible(self.viewer is None)
@@ -255,7 +265,11 @@ class Photos:
 
     async def expand(self, row):
         try:
-            image = await self.image(row, True)
+            if self.preview_task and self.preview_key == self.key(row):
+                await asyncio.shield(self.preview_task)
+                image = self.preview_image
+            else:
+                image = await self.image(row, True)
         except Exception:
             image = None
         if self.viewer is not None and row is self.view.active and not self.view.app.stopping:
@@ -310,7 +324,7 @@ class Photos:
             self.viewer.click.stop()
             self.viewer.set_photo(None, '')
             self.viewer = None
-            self.view.panel.setCurrentWidget(self.view.body)
+            self.view.panel.setCurrentWidget(self.view.chat_scroll)
             self.view.photo_preview.setVisible(self.view.photo_preview.source is not None)
             self.view.view_photo.setText('View photo')
         self.original = None

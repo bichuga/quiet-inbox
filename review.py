@@ -1,11 +1,12 @@
 """Review private chats and manage explicitly enabled spam actions."""
 import asyncio
+from math import ceil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import QItemSelectionModel, Qt, QTimer
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QLineEdit,
-                               QListWidgetItem, QMenu, QSplitter, QStackedWidget, QTextEdit,
+                               QListWidgetItem, QMenu, QScrollArea, QSplitter, QStackedWidget, QTextEdit,
                                QVBoxLayout, QWidget)
 
 from matched_list import ConversationDelegate, ConversationList, local_time
@@ -272,15 +273,30 @@ class Review:
         self.info = theme.label(role='muted')
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         detail.addWidget(self.info)
-        self.photo_preview = PhotoCanvas(self.photos, preview=True)
-        self.photo_preview.setFixedHeight(152)
-        self.photo_preview.hide()
-        detail.addWidget(self.photo_preview)
-
         self.panel = QStackedWidget()
+        self.chat_scroll = QScrollArea()
+        self.chat_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        chat = QWidget()
+        chat_content = QVBoxLayout(chat)
+        chat_content.setContentsMargins(0, 0, 0, 0)
+        self.chat_scroll.setWidget(chat)
+        self.panel.addWidget(self.chat_scroll)
+        self.photo_preview = PhotoCanvas(self.photos, preview=True)
+        self.photo_preview.hide()
+        chat_content.addWidget(self.photo_preview)
+
         self.body = QTextEdit(readOnly=True)
         self.body.setAccessibleName('Conversation')
-        self.panel.addWidget(self.body)
+        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body_resize = QTimer(self.body)
+        body_resize.setSingleShot(True)
+        body_resize.timeout.connect(self.resize_transcript)
+        self.body.document().documentLayout().documentSizeChanged.connect(lambda: body_resize.start(0))
+        self.body.setMinimumHeight(100)
+        chat_content.addWidget(self.body, 1)
         self.photo_canvas = PhotoCanvas(self.photos)
         self.panel.addWidget(self.photo_canvas)
         detail.addWidget(self.panel, 1)
@@ -465,6 +481,10 @@ class Review:
                 name = clean(user.first_name or 'New sender').strip()[:26]
                 self.note.setText(f'{name}   /   {result}')
 
+    def resize_transcript(self):
+        document_height = self.body.document().documentLayout().documentSize().height()
+        self.body.setMinimumHeight(max(100, ceil(document_height)))
+
     def write(self, text):
         self.body.setPlainText(text)
 
@@ -480,7 +500,7 @@ class Review:
             cursor.insertText(text + '\n\n', plain)
         cursor.endEditBlock()
         if not prepend:
-            self.body.verticalScrollBar().setValue(0)
+            self.chat_scroll.verticalScrollBar().setValue(0)
 
     def reset(self):
         self.has_more = False
@@ -709,6 +729,7 @@ class Review:
         self.update_detail(row)
         self.photos.show_preview(row)
         self.write(row.snippet or 'Loading messages…')
+        self.chat_scroll.verticalScrollBar().setValue(0)
         self.before = 0
         self.buttons()
         if row.saved_id is not None:

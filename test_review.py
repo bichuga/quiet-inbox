@@ -304,11 +304,27 @@ async def main():
     await view.history_task
     await view.photos.preview_task
     assert not view.photo_preview.isHidden() and view.photo_preview.source
-    assert view.panel.currentWidget() is view.body
+    root.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    root.resize(960, 540)
+    root.show()
+    for _ in range(5):
+        qt.processEvents()
+    assert view.photo_preview.width() == view.photo_preview.height()
+    assert view.photo_preview.width() == view.chat_scroll.viewport().width()
+    assert view.chat_scroll.verticalScrollBar().maximum() > 0
+    old_width = view.photo_preview.width()
+    root.resize(1110, 540)
+    for _ in range(5):
+        qt.processEvents()
+    assert view.photo_preview.width() > old_width
+    assert view.photo_preview.width() == view.photo_preview.height()
+    assert view.photo_preview.width() == view.chat_scroll.viewport().width()
+    root.hide()
+    assert view.panel.currentWidget() is view.chat_scroll
     view.photo_preview.leave()
     await view.photos.large_task
     assert view.photo_preview.isHidden()
-    assert view.photos.original and client.downloads[-1] == (101, True)
+    assert view.photos.original and (101, True) in client.downloads
     assert view.panel.currentWidget() is view.photos.viewer
     view.photos.fullscreen()
     assert view.photos.dialog.isFullScreen()
