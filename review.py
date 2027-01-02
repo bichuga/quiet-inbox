@@ -278,6 +278,8 @@ class Review:
         self.chat_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.chat_scroll.setWidgetResizable(True)
         self.chat_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Keep the photo width stable when its height crosses the scrolling threshold.
+        self.chat_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         chat = QWidget()
         chat_content = QVBoxLayout(chat)
         chat_content.setContentsMargins(0, 0, 0, 0)

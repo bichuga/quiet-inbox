@@ -133,7 +133,7 @@ class PhotoCanvas(QWidget):
 
     def resizeEvent(self, event):
         self.large = None
-        if self.preview and self.height() != self.width():
+        if self.preview and self.minimumHeight() != self.width():
             self.square_resize.start(0)
         super().resizeEvent(event)
 

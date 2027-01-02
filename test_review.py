@@ -319,6 +319,11 @@ async def main():
     assert view.photo_preview.width() > old_width
     assert view.photo_preview.width() == view.photo_preview.height()
     assert view.photo_preview.width() == view.chat_scroll.viewport().width()
+    root.resize(730, 1040)
+    for _ in range(5):
+        qt.processEvents()
+    assert view.chat_scroll.verticalScrollBar().maximum() == 0
+    assert view.photo_preview.width() == view.photo_preview.height() == view.chat_scroll.viewport().width()
     root.hide()
     assert view.panel.currentWidget() is view.chat_scroll
     view.photo_preview.leave()
